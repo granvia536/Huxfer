@@ -1,0 +1,165 @@
+{
+  "currency": "EUR",
+  "categoriesSeedVersion": 2,
+  "accounts": [
+    {
+      "id": "acc_checking",
+      "name": "Current Account 1",
+      "institution": "Bank Account 1",
+      "accountType": "checking",
+      "lastFour": "",
+      "color": "#0F172A"
+    },
+    {
+      "id": "acc_credit",
+      "name": "Everyday Credit Card",
+      "institution": "Banco Santander",
+      "accountType": "credit_card",
+      "lastFour": "",
+      "color": "#0D9488"
+    },
+    {
+      "id": "acc_secondary",
+      "name": "Current Account 2",
+      "institution": "Bank Account 3",
+      "accountType": "checking",
+      "lastFour": "",
+      "color": "#2563EB"
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat_housing",
+      "name": "Housing & Utilities",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#0F172A",
+      "description": "Rent, mortgage, electricity, gas, water, internet, property maintenance"
+    },
+    {
+      "id": "cat_groceries",
+      "name": "Groceries",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#0D9488",
+      "description": "Supermarkets, food markets, butcher, bakery, household essentials"
+    },
+    {
+      "id": "cat_dining",
+      "name": "Dining & Takeout",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#D97706",
+      "description": "Restaurants, cafes, coffee shops, bars, food delivery"
+    },
+    {
+      "id": "cat_transport",
+      "name": "Transport",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#2563EB",
+      "description": "Fuel, transit passes, rideshares, parking, tolls, auto maintenance"
+    },
+    {
+      "id": "cat_subscriptions",
+      "name": "Subscriptions & Software",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#4F46E5",
+      "description": "Streaming services, cloud storage, apps, gym memberships, digital news"
+    },
+    {
+      "id": "cat_shopping",
+      "name": "Shopping & Retail",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#E11D48",
+      "description": "Apparel, electronics, home goods, online marketplaces, general merchandise"
+    },
+    {
+      "id": "cat_health",
+      "name": "Healthcare & Pharmacy",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#059669",
+      "description": "Doctors, pharmacies, dental, vision, medical supplies"
+    },
+    {
+      "id": "cat_travel",
+      "name": "Travel",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#7C3AED",
+      "description": "Flights, hotels, concerts, cinema, events, recreation"
+    },
+    {
+      "id": "cat_insurance",
+      "name": "Insurance & Bank Fees",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#64748B",
+      "description": "Health/auto/renters insurance, overdraft fees, wire fees, interest charges"
+    },
+    {
+      "id": "cat_transfers",
+      "name": "Transfers & Debt Payments",
+      "monthlyBudget": null,
+      "kind": "transfer",
+      "color": "#475569",
+      "description": "Credit card payments, inter-account transfers, loan repayments, savings transfers"
+    },
+    {
+      "id": "cat_income",
+      "name": "Income & Deposits",
+      "monthlyBudget": null,
+      "kind": "income",
+      "color": "#16A34A",
+      "description": "Payroll direct deposits, refunds, interest earned, reimbursements"
+    },
+    {
+      "id": "cat_other",
+      "name": "Other",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#94A3B8",
+      "description": "Uncategorized or miscellaneous expenses"
+    },
+    {
+      "id": "cat_breakfast",
+      "name": "Breakfast & Cafes",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#B45309",
+      "description": "Morning coffee, cafes, bakeries, pastries, breakfast spots"
+    },
+    {
+      "id": "cat_telephone",
+      "name": "Telephone & Internet",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#0284C7",
+      "description": "Mobile phone plans, fiber internet, telecom carriers (Movistar, Vodafone, Orange, O2, AT&T)"
+    },
+    {
+      "id": "cat_ibi",
+      "name": "IBI & Taxes",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#334155",
+      "description": "IBI property tax, municipal taxes, council/waste fees, income or vehicle tax"
+    },
+    {
+      "id": "cat_entertainment",
+      "name": "Entertainment",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#9333EA",
+      "description": "Cinema, concerts, museums, events, sports, leisure"
+    }
+  ],
+  "statements": [],
+  "transactions": [],
+  "merchantRules": [],
+  "aiInsights": [],
+  "lastAiAuditAt": null
+}
