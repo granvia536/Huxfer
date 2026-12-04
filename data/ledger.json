@@ -1,13 +1,13 @@
 {
   "currency": "EUR",
-  "categoriesSeedVersion": 2,
+  "categoriesSeedVersion": 3,
   "accounts": [
     {
       "id": "acc_checking",
       "name": "Current Account 1",
-      "institution": "Bank Account 1",
+      "institution": "Santander",
       "accountType": "checking",
-      "lastFour": "",
+      "lastFour": "8506",
       "color": "#0F172A"
     },
     {
@@ -155,6 +155,22 @@
       "kind": "discretionary",
       "color": "#9333EA",
       "description": "Cinema, concerts, museums, events, sports, leisure"
+    },
+    {
+      "id": "cat_clothes_shoes",
+      "name": "Clothes & Shoes",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#BE185D",
+      "description": "Clothing stores, shoe shops, footwear, apparel, fashion accessories"
+    },
+    {
+      "id": "cat_plants",
+      "name": "Plants",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#15803D",
+      "description": "Plants, garden centers, nurseries, florists, flowers, pots, soil"
     }
   ],
   "statements": [],

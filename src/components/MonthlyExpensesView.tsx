@@ -34,7 +34,8 @@ interface MonthlyExpensesViewProps {
     txId: string,
     category: string,
     createRule: boolean,
-    applyToMatching: boolean
+    applyToMatching: boolean,
+    removeRule?: boolean
   ) => Promise<void>;
   onAddCategory: (cat: {
     name: string;
@@ -331,7 +332,7 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
       return;
     }
     if (tx.category === nextCat) return;
-    await onUpdateTransactionCategory(tx.id, nextCat, false, false);
+    await onUpdateTransactionCategory(tx.id, nextCat, true, true);
     setRulePrompt({ txId: tx.id, merchant: tx.merchant, category: nextCat });
   };
 
@@ -353,7 +354,7 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
         });
         targetName = clean;
       }
-      await onUpdateTransactionCategory(tx.id, targetName, false, false);
+      await onUpdateTransactionCategory(tx.id, targetName, true, true);
       setInlineNewCatTxId(null);
       setInlineCatName('');
       setRulePrompt({ txId: tx.id, merchant: tx.merchant, category: targetName });
@@ -667,32 +668,33 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
       {rulePrompt && (
         <div className="p-3.5 rounded-xl border border-teal-200 bg-teal-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs text-slate-800">
-            Save ML rule: Always categorize{' '}
-            <strong className="font-semibold">{rulePrompt.merchant}</strong> as{' '}
-            <strong className="font-semibold">{rulePrompt.category}</strong> across all months?
+            Saved in Company Rules database:{' '}
+            <strong className="font-semibold">{rulePrompt.merchant}</strong> will always be placed in{' '}
+            <strong className="font-semibold">{rulePrompt.category}</strong> (applied to matching entries &amp; future uploads).
           </p>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setRulePrompt(null)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+            >
+              OK
+            </button>
             <button
               type="button"
               onClick={async () => {
                 await onUpdateTransactionCategory(
                   rulePrompt.txId,
                   rulePrompt.category,
-                  true,
+                  false,
+                  false,
                   true
                 );
                 setRulePrompt(null);
               }}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 whitespace-nowrap"
             >
-              Save Rule &amp; Apply
-            </button>
-            <button
-              type="button"
-              onClick={() => setRulePrompt(null)}
-              className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900"
-            >
-              Only this item
+              Only this item (don&apos;t save rule)
             </button>
           </div>
         </div>

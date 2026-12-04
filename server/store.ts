@@ -5,6 +5,7 @@ import type {
   CategoryDefinition,
   LedgerState,
 } from '../src/types/ledger.ts';
+import { deduplicateCrossStatementTransactions } from './dedup.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LEDGER_FILE = path.resolve(DATA_DIR, 'ledger.json');
@@ -115,7 +116,23 @@ export const DEFAULT_CATEGORIES: CategoryDefinition[] = [
     monthlyBudget: null,
     kind: 'discretionary',
     color: '#E11D48',
-    description: 'Apparel, electronics, home goods, online marketplaces, general merchandise',
+    description: 'Home goods, electronics, online marketplaces, general merchandise',
+  },
+  {
+    id: 'cat_clothes_shoes',
+    name: 'Clothes & Shoes',
+    monthlyBudget: null,
+    kind: 'discretionary',
+    color: '#BE185D',
+    description: 'Clothing stores, shoe shops, footwear, apparel, fashion accessories',
+  },
+  {
+    id: 'cat_plants',
+    name: 'Plants',
+    monthlyBudget: null,
+    kind: 'discretionary',
+    color: '#15803D',
+    description: 'Plants, garden centers, nurseries, florists, flowers, pots, soil',
   },
   {
     id: 'cat_health',
@@ -170,7 +187,7 @@ export const DEFAULT_CATEGORIES: CategoryDefinition[] = [
 function createDefaultState(): LedgerState {
   return {
     currency: 'USD',
-    categoriesSeedVersion: 2,
+    categoriesSeedVersion: 3,
     accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
     statements: [],
@@ -322,12 +339,25 @@ export function readLedgerState(): LedgerState {
       migrated = true;
     }
 
+    if (seedVersion < 3) {
+      for (const defCat of DEFAULT_CATEGORIES) {
+        if (
+          !categories.some(
+            (c) => c.id === defCat.id || c.name.toLowerCase() === defCat.name.toLowerCase()
+          )
+        ) {
+          categories.push({ ...defCat });
+        }
+      }
+      migrated = true;
+    }
+
     const result: LedgerState = {
       currency:
         typeof parsed.currency === 'string' && parsed.currency
           ? parsed.currency
           : 'USD',
-      categoriesSeedVersion: 2,
+      categoriesSeedVersion: 3,
       accounts,
       categories,
       statements,
@@ -337,6 +367,16 @@ export function readLedgerState(): LedgerState {
       lastAiAuditAt:
         typeof parsed.lastAiAuditAt === 'string' ? parsed.lastAiAuditAt : null,
     };
+
+    const deduped = deduplicateCrossStatementTransactions(
+      result.transactions,
+      result.statements
+    );
+    if (deduped.removedCount > 0) {
+      result.transactions = deduped.transactions;
+      result.statements = deduped.statements;
+      migrated = true;
+    }
 
     if (recomputeStatementTotals(result)) {
       migrated = true;

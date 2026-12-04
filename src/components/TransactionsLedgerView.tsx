@@ -26,7 +26,8 @@ interface TransactionsLedgerViewProps {
     txId: string,
     category: string,
     createRule: boolean,
-    applyToMatching: boolean
+    applyToMatching: boolean,
+    removeRule?: boolean
   ) => Promise<void>;
   onAddCategory: (cat: {
     name: string;
@@ -35,6 +36,15 @@ interface TransactionsLedgerViewProps {
     description: string;
   }) => Promise<void>;
   onUpdateCategoryBudget: (id: string, monthlyBudget: number | null) => Promise<void>;
+  onAddRule: (rule: {
+    pattern: string;
+    category: string;
+    applyToExisting?: boolean;
+  }) => Promise<void>;
+  onUpdateRule: (
+    id: string,
+    updates: { pattern?: string; category?: string; applyToExisting?: boolean }
+  ) => Promise<void>;
   onDeleteRule: (id: string) => Promise<void>;
 }
 
@@ -49,6 +59,8 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
   onUpdateTransactionCategory,
   onAddCategory,
   onUpdateCategoryBudget,
+  onAddRule,
+  onUpdateRule,
   onDeleteRule,
 }) => {
   const [subTab, setSubTab] = useState<'transactions' | 'categories'>('transactions');
@@ -69,6 +81,12 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
     monthlyBudget: '',
     description: '',
   });
+
+  const [newRulePattern, setNewRulePattern] = useState('');
+  const [newRuleCategory, setNewRuleCategory] = useState('');
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [savingRule, setSavingRule] = useState(false);
 
   const [editingBudgets, setEditingBudgets] = useState<Record<string, string>>({});
 
@@ -140,7 +158,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
 
   const handleCategoryChange = async (tx: Transaction, nextCategory: string) => {
     if (nextCategory === tx.category) return;
-    await onUpdateTransactionCategory(tx.id, nextCategory, false, false);
+    await onUpdateTransactionCategory(tx.id, nextCategory, true, true);
     setRulePrompt({
       txId: tx.id,
       merchant: tx.merchant,
@@ -148,16 +166,50 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
     });
   };
 
-  const handleTrainRule = async () => {
+  const handleRemoveLastRule = async () => {
     if (!rulePrompt) return;
     await onUpdateTransactionCategory(
       rulePrompt.txId,
       rulePrompt.category,
-      true,
+      false,
+      false,
       true
     );
     setRulePrompt(null);
   };
+
+  const handleCreateRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pattern = newRulePattern.trim();
+    const targetCat = newRuleCategory || categories[0]?.name || '';
+    if (pattern.length < 2 || !targetCat) return;
+    setSavingRule(true);
+    setRuleError(null);
+    try {
+      await onAddRule({
+        pattern,
+        category: targetCat,
+        applyToExisting: true,
+      });
+      setNewRulePattern('');
+    } catch (err) {
+      setRuleError(
+        err instanceof Error ? err.message : 'Unable to save company rule.'
+      );
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const filteredRules = useMemo(() => {
+    const q = ruleSearch.trim().toLowerCase();
+    if (!q) return merchantRules;
+    return merchantRules.filter(
+      (r) =>
+        r.pattern.toLowerCase().includes(q) ||
+        r.category.toLowerCase().includes(q)
+    );
+  }, [merchantRules, ruleSearch]);
 
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,7 +253,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Categories &amp; ML Rules ({merchantRules.length})
+            Categories &amp; Company Rules ({merchantRules.length})
           </button>
         </div>
 
@@ -319,24 +371,24 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
           {rulePrompt && (
             <div className="my-3 p-3 rounded-lg border border-teal-200 bg-teal-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-slate-800">
-                Train ML classifier: Always categorize{' '}
-                <strong className="font-semibold">{rulePrompt.merchant}</strong> as{' '}
-                <strong className="font-semibold">{rulePrompt.category}</strong> and update past matches?
+                Saved in Company Rules database:{' '}
+                <strong className="font-semibold">{rulePrompt.merchant}</strong> will always be placed in{' '}
+                <strong className="font-semibold">{rulePrompt.category}</strong> (applied to matching rows &amp; future uploads).
               </p>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleTrainRule}
+                  onClick={() => setRulePrompt(null)}
                   className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
                 >
-                  Save Rule &amp; Apply
+                  OK
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRulePrompt(null)}
-                  className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900"
+                  onClick={handleRemoveLastRule}
+                  className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 whitespace-nowrap"
                 >
-                  Only this row
+                  Only this row (don&apos;t save rule)
                 </button>
               </div>
             </div>
@@ -589,35 +641,114 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
             </div>
           </section>
 
-          {/* Learned ML Merchant Rules */}
-          <section className="bg-white border border-slate-200 rounded-xl p-6">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Learned ML Rules
-            </h2>
-            <p className="text-xs text-slate-600 mt-1 mb-4">
-              Rules created when you correct a category are automatically applied to all future PDF statement uploads.
-            </p>
+          {/* Company Name Rules Database */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                Company Name Rules Database
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Every company rule saved here is remembered permanently across all accounts and applied automatically to existing entries and future PDF uploads.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleCreateRule}
+              className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2.5"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Company / Shop Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g., Camper, Zapateria, Vivers"
+                  value={newRulePattern}
+                  onChange={(e) => setNewRulePattern(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm border border-slate-200 rounded-md bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Always Put In Category
+                </label>
+                <select
+                  value={newRuleCategory || categories[0]?.name || ''}
+                  onChange={(e) => setNewRuleCategory(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm border border-slate-200 rounded-md bg-white"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {ruleError && (
+                <p className="text-xs text-red-600">{ruleError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={savingRule || newRulePattern.trim().length < 2}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save Company Rule
+              </button>
+            </form>
+
+            {merchantRules.length > 3 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                  placeholder="Search saved companies..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-900"
+                />
+              </div>
+            )}
 
             {merchantRules.length === 0 ? (
               <div className="py-8 text-center border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
                 <p className="text-xs text-slate-600">
-                  No custom merchant rules yet. Change any transaction category in the ledger to train a rule.
+                  No company rules saved yet. Add one above or change any transaction&apos;s category to save it automatically.
                 </p>
               </div>
+            ) : filteredRules.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">
+                No saved company rules match &ldquo;{ruleSearch}&rdquo;.
+              </div>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {merchantRules.map((rule) => (
+              <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
+                {filteredRules.map((rule) => (
                   <div
                     key={rule.id}
                     className="py-2.5 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-mono font-medium text-slate-900 truncate">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-xs font-mono font-semibold text-slate-900 truncate">
                         {rule.pattern}
                       </div>
-                      <div className="text-xs text-slate-500">
-                        → {rule.category}
-                      </div>
+                      <select
+                        value={rule.category}
+                        onChange={(e) =>
+                          onUpdateRule(rule.id, {
+                            category: e.target.value,
+                            applyToExisting: true,
+                          })
+                        }
+                        aria-label={`Category rule for ${rule.pattern}`}
+                        className="w-full px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            → {c.name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <button
                       type="button"

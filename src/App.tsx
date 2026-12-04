@@ -164,6 +164,7 @@ export default function App() {
         forecast?: LedgerResponse['forecast'];
         deterministicInsights?: LedgerResponse['deterministicInsights'];
         importedTransactionsCount?: number;
+        skippedDuplicatesCount?: number;
         uploadedStatements?: unknown[];
         parserNotices?: string[];
       };
@@ -287,6 +288,7 @@ export default function App() {
       }
 
       const count = Number(finalPayload.importedTransactionsCount) || 0;
+      const skipped = Number(finalPayload.skippedDuplicatesCount) || 0;
       const stmtCount = Array.isArray(finalPayload.uploadedStatements)
         ? finalPayload.uploadedStatements.length
         : items.length;
@@ -294,9 +296,19 @@ export default function App() {
         ? finalPayload.parserNotices.filter(Boolean)
         : [];
       const noticeText = notices.length > 0 ? ` (${notices[0]})` : '';
-      setUploadSuccess(
-        `Processed ${stmtCount} PDF ${stmtCount === 1 ? 'statement' : 'statements'} and categorized ${count} transactions.${noticeText}`
-      );
+      if (count === 0 && skipped > 0) {
+        setUploadSuccess(
+          `No new transactions added — all ${skipped} ${skipped === 1 ? 'entry was' : 'entries were'} already imported from an earlier upload.`
+        );
+      } else if (skipped > 0) {
+        setUploadSuccess(
+          `Processed ${stmtCount} PDF ${stmtCount === 1 ? 'statement' : 'statements'}: added ${count} new transactions and skipped ${skipped} previously imported ${skipped === 1 ? 'entry' : 'entries'}.`
+        );
+      } else {
+        setUploadSuccess(
+          `Processed ${stmtCount} PDF ${stmtCount === 1 ? 'statement' : 'statements'} and categorized ${count} transactions.${noticeText}`
+        );
+      }
       return true;
     } catch (err) {
       setUploadError(formatClientError(err, 'Failed to process PDF statement.'));
@@ -374,7 +386,7 @@ export default function App() {
     },
     {
       id: 'ledger',
-      label: 'Transactions & ML',
+      label: 'Transactions & Rules',
       icon: <FileSpreadsheet className="w-4 h-4" />,
     },
     {
@@ -776,7 +788,8 @@ export default function App() {
                       txId,
                       category,
                       createRule,
-                      applyToMatching
+                      applyToMatching,
+                      removeRule
                     ) => {
                       await mutateLedger(`/api/transactions/${txId}`, {
                         method: 'PATCH',
@@ -785,6 +798,7 @@ export default function App() {
                           category,
                           createRule,
                           applyToMatching,
+                          removeRule,
                         }),
                       });
                     }}
@@ -821,7 +835,8 @@ export default function App() {
                       txId,
                       category,
                       createRule,
-                      applyToMatching
+                      applyToMatching,
+                      removeRule
                     ) => {
                       await mutateLedger(`/api/transactions/${txId}`, {
                         method: 'PATCH',
@@ -830,6 +845,7 @@ export default function App() {
                           category,
                           createRule,
                           applyToMatching,
+                          removeRule,
                         }),
                       });
                     }}
@@ -863,7 +879,8 @@ export default function App() {
                       txId,
                       category,
                       createRule,
-                      applyToMatching
+                      applyToMatching,
+                      removeRule
                     ) => {
                       await mutateLedger(`/api/transactions/${txId}`, {
                         method: 'PATCH',
@@ -872,6 +889,7 @@ export default function App() {
                           category,
                           createRule,
                           applyToMatching,
+                          removeRule,
                         }),
                       });
                     }}
@@ -892,6 +910,20 @@ export default function App() {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ monthlyBudget }),
+                      });
+                    }}
+                    onAddRule={async (rule) => {
+                      await mutateLedger('/api/rules', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(rule),
+                      });
+                    }}
+                    onUpdateRule={async (id, updates) => {
+                      await mutateLedger(`/api/rules/${id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(updates),
                       });
                     }}
                     onDeleteRule={async (id) => {

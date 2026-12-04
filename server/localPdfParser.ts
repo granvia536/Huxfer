@@ -453,7 +453,7 @@ function isIgnorableHeaderOrFooter(text: string): boolean {
   );
 }
 
-function cleanMerchantName(rawDesc: string): string {
+export function cleanMerchantName(rawDesc: string): string {
   let s = cleanSpaces(rawDesc);
 
   // Strip common bank transaction prefixes (Spanish & English)
@@ -483,7 +483,11 @@ function cleanMerchantName(rawDesc: string): string {
     s = s.replace(rx, '');
   }
 
-  // Strip embedded exchange rate / card suffix / concepto notes
+  // Strip embedded exchange rate / receipt number / mandate / value date / card suffix / concepto notes
+  s = s.replace(/\s+n[º°o.]?\s*recibo\b.*$/i, '');
+  s = s.replace(/\s+ref\.?\s*mandato\b.*$/i, '');
+  s = s.replace(/\s+value\s+date\s*:.*$/i, '');
+  s = s.replace(/\s+fecha\s+valor\s*:.*$/i, '');
   s = s.replace(/\s+T\.?\s*CAMBIO\s*:.*$/i, '');
   s = s.replace(/\s+IMPORTE\s+EN\s+DIVISA\b.*$/i, '');
   s = s.replace(/\s*,\s*Concepto\s*:.*$/i, '');
@@ -556,7 +560,7 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
   {
     targetCandidates: ['Breakfast & Cafes'],
     patterns: [
-      /\b(sandwichez|starbucks|cafeter[ií]a|caf[eé]|cafe|coffee|bakery|panader[ií]a|panaderia|forn|pastisseria|granier|santagloria|vivari|turris|macxipan|desayuno|brunch|croissant|costa coffee|dunkin)\b/i,
+      /\b(sandwichez|starbucks|cafeter[ií]a|caf[eé]|cafe|coffee|bakery|panader[ií]a|panaderia|forn|pastisseria|granier|santagloria|vivari|turris|macxipan|la granja|granja|desayuno|brunch|croissant|costa coffee|dunkin)\b/i,
     ],
   },
   {
@@ -580,19 +584,31 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
   {
     targetCandidates: ['Housing & Utilities'],
     patterns: [
-      /\b(endesa|iberdrola|naturgy|holaluz|repsol luz|aig[uü]es|agua|water|gas|electricidad|electricity|luz|alquiler|rent|hipoteca|mortgage|comunidad propietarios|finca)\b/i,
+      /\b(endesa|iberdrola|naturgy|holaluz|repsol luz|aig[uü]es|agua|water|gas|electricidad|electricity|luz|alquiler|rent|hipoteca|mortgage|comunidad propietarios|finca|fincas|finques)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Plants'],
+    patterns: [
+      /\b(vivero|viveros|vivers|florister[ií]a|florist|garden cent(?:er|re)|plantas|plants|jard[ií]n|jardiner[ií]a|verdecora|fronda|bordas)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Clothes & Shoes', 'Shoes', 'Clothes'],
+    patterns: [
+      /\b(zapater[ií]a|calzado|shoe|shoes|ropa|apparel|fashion|zara|mango|pull&bear|bershka|stradivarius|h&m|uniqlo|primark|massimo dutti|oysho|springfield|cortefiel|desigual|bimba y lola|camper|geox|clarks|skechers|sketchers|foot locker|jd sports|nike|adidas|converse|vans|dr martens)\b/i,
     ],
   },
   {
     targetCandidates: ['Shopping & Retail'],
     patterns: [
-      /\b(amazon(?!\s*prime)|amzn|zara|corte ingl[eé]s|decathlon|ikea|fnac|mediamarkt|primark|h&m|mango|pull&bear|bershka|stradivarius|leroy merlin|aliexpress|temu|shein|apple store|uniqlo)\b/i,
+      /\b(amazon(?!\s*prime)|amzn|corte ingl[eé]s|decathlon|ikea|fnac|mediamarkt|leroy merlin|aliexpress|temu|shein|apple store|bazar)\b/i,
     ],
   },
   {
     targetCandidates: ['Subscriptions & Software'],
     patterns: [
-      /\b(netflix|spotify|apple\.com|google\s*play|google|amazon prime|prime video|disney|hbo|max|youtube|adobe|microsoft|openai|chatgpt|icloud|dropbox|patreon|substack|gimnasio|gym|dir|metropolitan)\b/i,
+      /\b(netflix|spotify|apple\.com|google\s*play|google|amazon prime|prime video|disney|hbo|max|youtube|adobe|microsoft|openai|chatgpt|icloud|dropbox|patreon|substack|gimnasio|gym|dir|metropolitan|weon)\b/i,
     ],
   },
   {
@@ -620,11 +636,32 @@ export function categorizeTransactionDeterministic(params: {
   const haystack = `${params.merchant} ${params.rawDescription}`
     .toLowerCase()
     .replace(/\bcompra\s+internet\b/g, ' ');
+  const normalizedHaystack = haystack
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const validMap = new Map(params.categories.map((c) => [c.name.toLowerCase(), c.name]));
 
-  // 1. User's learned merchant rules
-  for (const rule of params.learnedRules) {
-    if (rule.pattern && haystack.includes(rule.pattern.toLowerCase())) {
+  // 1. User's learned merchant / company rules (longest/most specific pattern wins first)
+  const orderedRules = [...params.learnedRules].sort(
+    (a, b) => (b.pattern?.length ?? 0) - (a.pattern?.length ?? 0)
+  );
+  for (const rule of orderedRules) {
+    const pat = (rule.pattern || '').trim();
+    if (!pat) continue;
+    const normPat = pat
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      haystack.includes(pat.toLowerCase()) ||
+      (normPat.length >= 2 && normalizedHaystack.includes(normPat))
+    ) {
       const matched = validMap.get(rule.category.toLowerCase());
       if (matched) return { category: matched, confidence: 1 };
     }

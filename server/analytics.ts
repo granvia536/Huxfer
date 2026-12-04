@@ -40,8 +40,10 @@ const MONTH_FULL = [
 ];
 
 export function normalizeMerchantKey(name: string): string {
-  return name
+  return String(name || '')
     .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -762,11 +764,21 @@ export function applyLearnedRulesToTransactions(
   rules: LedgerState['merchantRules']
 ): Transaction[] {
   if (rules.length === 0) return transactions;
+  const orderedRules = [...rules].sort(
+    (a, b) => (b.pattern?.length ?? 0) - (a.pattern?.length ?? 0)
+  );
   return transactions.map((tx) => {
     if (tx.classificationSource === 'user_override') return tx;
-    const haystack = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
-    for (const rule of rules) {
-      if (rule.pattern && haystack.includes(rule.pattern.toLowerCase())) {
+    const rawHaystack = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+    const normHaystack = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+    for (const rule of orderedRules) {
+      const pat = (rule.pattern || '').trim();
+      if (!pat) continue;
+      const normPat = normalizeMerchantKey(pat);
+      if (
+        rawHaystack.includes(pat.toLowerCase()) ||
+        (normPat.length >= 2 && normHaystack.includes(normPat))
+      ) {
         return {
           ...tx,
           category: rule.category,

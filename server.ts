@@ -10,6 +10,8 @@ import {
   recomputeStatementTotals,
   writeLedgerState,
 } from './server/store.ts';
+import { filterOutExistingTransactions } from './server/dedup.ts';
+import { cleanMerchantName } from './server/localPdfParser.ts';
 import {
   extractReadableGeminiError,
   generateAiSavingsAudit,
@@ -234,6 +236,7 @@ interface UploadJob {
   statusMessage?: string;
   parserNotices: string[];
   importedTransactionsCount: number;
+  skippedDuplicatesCount: number;
   uploadedStatements: BankStatement[];
   error?: string;
   targetMonth: number;
@@ -328,6 +331,7 @@ async function startServer() {
         currentFile: files[0].originalname,
         parserNotices: [],
         importedTransactionsCount: 0,
+        skippedDuplicatesCount: 0,
         uploadedStatements: [],
         targetMonth,
         includeTransfers,
@@ -411,10 +415,32 @@ async function startServer() {
               };
             });
 
-            const categorizedTx = applyLearnedRulesToTransactions(
+            const categorizedTxAll = applyLearnedRulesToTransactions(
               rawTransactions,
               state.merchantRules
             );
+
+            // Skip any entries already imported in previous statements for this account
+            const existingForAccount = state.transactions.filter(
+              (t) => t.accountId === resolvedAccountId
+            );
+            const { unique: categorizedTx, skippedCount } =
+              filterOutExistingTransactions(existingForAccount, categorizedTxAll);
+
+            if (skippedCount > 0) {
+              job.skippedDuplicatesCount += skippedCount;
+            }
+
+            if (categorizedTx.length === 0) {
+              if (skippedCount > 0) {
+                job.parserNotices.push(
+                  `${file.originalname}: all ${skippedCount} entries were already imported (0 duplicates added).`
+                );
+              }
+              writeLedgerState(state);
+              job.processedFiles = i + 1;
+              continue;
+            }
 
             const catKindMap = new Map(
               state.categories.map((c) => [c.name, c.kind])
@@ -439,6 +465,11 @@ async function startServer() {
                   .reduce((s, t) => s + t.amount, 0) * 100
               ) / 100;
 
+            const uniqueDates = categorizedTx
+              .map((t) => t.date)
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+              .sort();
+
             const stmt: BankStatement = {
               id: statementId,
               accountId: resolvedAccountId,
@@ -446,8 +477,8 @@ async function startServer() {
               bankName: parsed.bankName,
               accountLabel: parsed.accountLabel,
               statementMonth: parsed.statementMonth,
-              periodStart: parsed.periodStart,
-              periodEnd: parsed.periodEnd,
+              periodStart: uniqueDates[0] || parsed.periodStart,
+              periodEnd: uniqueDates[uniqueDates.length - 1] || parsed.periodEnd,
               currency: parsed.currency,
               totalOutflow,
               totalInflow,
@@ -469,6 +500,11 @@ async function startServer() {
 
             job.uploadedStatements.push(stmt);
             job.importedTransactionsCount += categorizedTx.length;
+            if (skippedCount > 0) {
+              job.parserNotices.push(
+                `${file.originalname}: skipped ${skippedCount} previously imported ${skippedCount === 1 ? 'entry' : 'entries'}.`
+              );
+            }
             job.processedFiles = i + 1;
           }
 
@@ -516,6 +552,7 @@ async function startServer() {
         currentFile: job.currentFile,
         uploadedStatements: job.uploadedStatements,
         importedTransactionsCount: job.importedTransactionsCount,
+        skippedDuplicatesCount: job.skippedDuplicatesCount,
         parserNotices: job.parserNotices,
         ...buildLedgerResponse(state, targetMonth, includeTransfers, accountId),
       });
@@ -717,15 +754,18 @@ async function startServer() {
     res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
   });
 
-  // Update transaction category (and optionally train an ML merchant rule)
+  // Update transaction category (and automatically remember/forget company rules)
   app.patch('/api/transactions/:id', (req, res) => {
     const id = String(req.params.id || '');
-    const { category, createRule, applyToMatching, notes } = (req.body ?? {}) as {
-      category?: string;
-      createRule?: boolean;
-      applyToMatching?: boolean;
-      notes?: string;
-    };
+    const { category, createRule, applyToMatching, removeRule, rulePattern, notes } =
+      (req.body ?? {}) as {
+        category?: string;
+        createRule?: boolean;
+        applyToMatching?: boolean;
+        removeRule?: boolean;
+        rulePattern?: string;
+        notes?: string;
+      };
 
     const state = readLedgerState();
     const txIndex = state.transactions.findIndex((t) => t.id === id);
@@ -740,6 +780,19 @@ async function startServer() {
       targetTx.notes = notes.slice(0, 240);
     }
 
+    const derivedPattern =
+      typeof rulePattern === 'string' && rulePattern.trim().length >= 2
+        ? normalizeMerchantKey(rulePattern)
+        : normalizeMerchantKey(cleanMerchantName(targetTx.merchant || targetTx.rawDescription));
+
+    if (removeRule && derivedPattern.length >= 2) {
+      state.merchantRules = state.merchantRules.filter(
+        (r) =>
+          normalizeMerchantKey(r.pattern) !== derivedPattern &&
+          r.pattern.toLowerCase() !== derivedPattern.toLowerCase()
+      );
+    }
+
     if (typeof category === 'string' && category.trim()) {
       const validCat = state.categories.find((c) => c.name === category.trim());
       if (!validCat) {
@@ -750,36 +803,37 @@ async function startServer() {
       targetTx.confidence = 1;
       targetTx.classificationSource = 'user_override';
 
-      if (createRule) {
-        const pattern = normalizeMerchantKey(targetTx.merchant);
-        if (pattern.length >= 2) {
-          const existingRule = state.merchantRules.find(
-            (r) => r.pattern.toLowerCase() === pattern.toLowerCase()
-          );
-          if (existingRule) {
-            existingRule.category = validCat.name;
-            existingRule.updatedAt = new Date().toISOString();
-            existingRule.hitCount += 1;
-          } else {
-            const newRule: MerchantRule = {
-              id: `rule_${crypto.randomUUID()}`,
-              pattern,
-              category: validCat.name,
-              updatedAt: new Date().toISOString(),
-              hitCount: 1,
-            };
-            state.merchantRules.unshift(newRule);
-          }
+      if (createRule && derivedPattern.length >= 2) {
+        const existingRule = state.merchantRules.find(
+          (r) =>
+            normalizeMerchantKey(r.pattern) === derivedPattern ||
+            r.pattern.toLowerCase() === derivedPattern.toLowerCase()
+        );
+        if (existingRule) {
+          existingRule.pattern = derivedPattern;
+          existingRule.category = validCat.name;
+          existingRule.updatedAt = new Date().toISOString();
+          existingRule.hitCount += 1;
+        } else {
+          const newRule: MerchantRule = {
+            id: `rule_${crypto.randomUUID()}`,
+            pattern: derivedPattern,
+            category: validCat.name,
+            updatedAt: new Date().toISOString(),
+            hitCount: 1,
+          };
+          state.merchantRules.unshift(newRule);
+        }
 
-          if (applyToMatching) {
-            for (const tx of state.transactions) {
-              if (tx.id === targetTx.id) continue;
-              const haystack = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
-              if (haystack.includes(pattern.toLowerCase())) {
-                tx.category = validCat.name;
-                tx.confidence = 1;
-                tx.classificationSource = 'learned_rule';
-              }
+        if (applyToMatching) {
+          for (const tx of state.transactions) {
+            if (tx.id === targetTx.id) continue;
+            const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+            const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+            if (rawHay.includes(derivedPattern) || normHay.includes(derivedPattern)) {
+              tx.category = validCat.name;
+              tx.confidence = 1;
+              tx.classificationSource = 'learned_rule';
             }
           }
         }
@@ -946,6 +1000,133 @@ async function startServer() {
 
     if (typeof description === 'string') {
       cat.description = description.trim().slice(0, 160);
+    }
+
+    writeLedgerState(state);
+    const { targetMonth, includeTransfers, accountId } = parseQueryParams(
+      req,
+      state
+    );
+    res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
+  });
+
+  // Create or update a company merchant rule directly in the rules database
+  app.post('/api/rules', (req, res) => {
+    const { pattern, category, applyToExisting } = (req.body ?? {}) as {
+      pattern?: string;
+      category?: string;
+      applyToExisting?: boolean;
+    };
+
+    const rawPattern = typeof pattern === 'string' ? pattern.trim().slice(0, 80) : '';
+    const normPattern = normalizeMerchantKey(rawPattern);
+    if (rawPattern.length < 2 || normPattern.length < 2) {
+      res.status(400).json({
+        error: 'Please enter a company name or keyword (at least 2 characters).',
+      });
+      return;
+    }
+
+    const state = readLedgerState();
+    const validCat =
+      typeof category === 'string'
+        ? state.categories.find((c) => c.name === category.trim())
+        : undefined;
+    if (!validCat) {
+      res.status(400).json({ error: 'Selected category does not exist.' });
+      return;
+    }
+
+    const existingRule = state.merchantRules.find(
+      (r) =>
+        normalizeMerchantKey(r.pattern) === normPattern ||
+        r.pattern.toLowerCase() === rawPattern.toLowerCase()
+    );
+    if (existingRule) {
+      existingRule.pattern = rawPattern;
+      existingRule.category = validCat.name;
+      existingRule.updatedAt = new Date().toISOString();
+      existingRule.hitCount += 1;
+    } else {
+      state.merchantRules.unshift({
+        id: `rule_${crypto.randomUUID()}`,
+        pattern: rawPattern,
+        category: validCat.name,
+        updatedAt: new Date().toISOString(),
+        hitCount: 1,
+      });
+    }
+
+    if (applyToExisting !== false) {
+      for (const tx of state.transactions) {
+        const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+        const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+        if (
+          rawHay.includes(rawPattern.toLowerCase()) ||
+          normHay.includes(normPattern)
+        ) {
+          tx.category = validCat.name;
+          tx.confidence = 1;
+          tx.classificationSource = 'learned_rule';
+        }
+      }
+      recomputeStatementTotals(state);
+    }
+
+    writeLedgerState(state);
+    const { targetMonth, includeTransfers, accountId } = parseQueryParams(
+      req,
+      state
+    );
+    res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
+  });
+
+  // Update an existing company merchant rule
+  app.patch('/api/rules/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    const { pattern, category, applyToExisting } = (req.body ?? {}) as {
+      pattern?: string;
+      category?: string;
+      applyToExisting?: boolean;
+    };
+
+    const state = readLedgerState();
+    const rule = state.merchantRules.find((r) => r.id === id);
+    if (!rule) {
+      res.status(404).json({ error: 'Company rule not found.' });
+      return;
+    }
+
+    if (typeof pattern === 'string' && pattern.trim().length >= 2) {
+      rule.pattern = pattern.trim().slice(0, 80);
+    }
+
+    if (typeof category === 'string' && category.trim()) {
+      const validCat = state.categories.find((c) => c.name === category.trim());
+      if (!validCat) {
+        res.status(400).json({ error: 'Selected category does not exist.' });
+        return;
+      }
+      rule.category = validCat.name;
+    }
+
+    rule.updatedAt = new Date().toISOString();
+
+    if (applyToExisting !== false) {
+      const normPattern = normalizeMerchantKey(rule.pattern);
+      for (const tx of state.transactions) {
+        const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+        const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+        if (
+          rawHay.includes(rule.pattern.toLowerCase()) ||
+          (normPattern.length >= 2 && normHay.includes(normPattern))
+        ) {
+          tx.category = rule.category;
+          tx.confidence = 1;
+          tx.classificationSource = 'learned_rule';
+        }
+      }
+      recomputeStatementTotals(state);
     }
 
     writeLedgerState(state);
