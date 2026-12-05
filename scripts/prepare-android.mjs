@@ -10,7 +10,10 @@ const variablesPath = path.join(androidDir, 'variables.gradle');
 if (fs.existsSync(variablesPath)) {
   let variables = fs.readFileSync(variablesPath, 'utf8');
   if (!variables.includes('rgcfaIncludeGoogle')) {
-    variables = variables.replace(/ext\s*\{/, "ext {\n    rgcfaIncludeGoogle = true\n    androidxCredentialsVersion = '1.3.0'");
+    variables = variables.replace(
+      /ext\s*\{/,
+      "ext {\n    rgcfaIncludeGoogle = true\n    androidxCredentialsVersion = '1.3.0'\n    androidxCredentialsPlayServicesAuthVersion = '1.3.0'"
+    );
     fs.writeFileSync(variablesPath, variables);
   }
 }
@@ -47,7 +50,7 @@ const write = (relative, content) => {
 };
 
 write('values/ic_launcher_background.xml', `<resources><color name="ic_launcher_background">#07152F</color></resources>\n`);
-write('drawable/ic_launcher_foreground.xml', `<?xml version="1.0" encoding="utf-8"?>
+const fgVector = `<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
@@ -61,7 +64,9 @@ write('drawable/ic_launcher_foreground.xml', `<?xml version="1.0" encoding="utf-
         android:strokeWidth="5" android:strokeLineCap="round"
         android:pathData="M28,79 Q54,76 78,43" />
     <path android:fillColor="#FFC83D" android:pathData="M70,43 L83,36 L81,51 Z" />
-</vector>\n`);
+</vector>\n`;
+write('drawable/ic_launcher_foreground.xml', fgVector);
+write('drawable-v24/ic_launcher_foreground.xml', fgVector);
 const adaptive = `<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />

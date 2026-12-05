@@ -2,6 +2,11 @@ name: Build Huxfer Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      app_url:
+        description: 'Public HTTPS URL of deployed Huxfer server (optional override for HUXFER_APP_URL secret)'
+        required: false
+        default: ''
   push:
     branches: [main]
     paths:
@@ -25,7 +30,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 22
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -33,21 +38,32 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Check required app URL
-        env:
-          HUXFER_APP_URL: ${{ secrets.HUXFER_APP_URL }}
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 and accept licenses
         run: |
-          if [ -z "$HUXFER_APP_URL" ]; then
-            echo "::error::Add the GitHub Actions secret HUXFER_APP_URL with the public HTTPS URL of your deployed Huxfer server."
-            exit 1
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Resolve Huxfer server URL
+        env:
+          INPUT_APP_URL: ${{ inputs.app_url }}
+          SECRET_APP_URL: ${{ secrets.HUXFER_APP_URL }}
+        run: |
+          APP_URL="${INPUT_APP_URL:-$SECRET_APP_URL}"
+          if [ -z "$APP_URL" ]; then
+            APP_URL="https://ais-pre-4uft62dy3fq36kitabgi2i-217501942641.europe-west2.run.app"
+            echo "::notice::HUXFER_APP_URL secret is not set; using default shared URL ($APP_URL)."
           fi
-          case "$HUXFER_APP_URL" in
+          case "$APP_URL" in
             https://*) ;;
             *) echo "::error::HUXFER_APP_URL must start with https://"; exit 1 ;;
           esac
+          echo "HUXFER_APP_URL=$APP_URL" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build web app
         run: npm run build
@@ -59,23 +75,65 @@ jobs:
         env:
           FIREBASE_ANDROID_JSON_BASE64: ${{ secrets.FIREBASE_ANDROID_JSON_BASE64 }}
         run: |
-          if [ -n "$FIREBASE_ANDROID_JSON_BASE64" ]; then
-            echo "$FIREBASE_ANDROID_JSON_BASE64" | base64 --decode > android/app/google-services.json
-          else
-            echo "::warning::FIREBASE_ANDROID_JSON_BASE64 is not set. The APK can build, but native Google sign-in will not work until Firebase Android is registered and this secret is added."
-          fi
+          node << 'EOF'
+          const fs = require('node:fs');
+          let raw = (process.env.FIREBASE_ANDROID_JSON_BASE64 || '').replace(/^\uFEFF/, '').trim();
+          if (!raw) {
+            console.log('::warning::FIREBASE_ANDROID_JSON_BASE64 is not set. The APK will build, but native Google sign-in will not work until Firebase Android is registered and this secret is added.');
+            process.exit(0);
+          }
+
+          if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+            raw = raw.slice(1, -1).trim();
+          }
+
+          let jsonText = null;
+          if (raw.startsWith('{')) {
+            jsonText = raw;
+          } else {
+            const cleanedB64 = raw
+              .replace(/^data:[^,]+;base64,/i, '')
+              .replace(/\s+/g, '')
+              .replace(/-/g, '+')
+              .replace(/_/g, '/');
+            const paddedB64 = cleanedB64.padEnd(Math.ceil(cleanedB64.length / 4) * 4, '=');
+            const decoded = Buffer.from(paddedB64, 'base64').toString('utf8').replace(/^\uFEFF/, '').trim();
+            if (decoded.startsWith('{')) {
+              jsonText = decoded;
+            }
+          }
+
+          if (!jsonText) {
+            console.error('::error::FIREBASE_ANDROID_JSON_BASE64 could not be decoded into JSON. Paste either the raw google-services.json text or a valid base64-encoded version of google-services.json into the FIREBASE_ANDROID_JSON_BASE64 secret.');
+            process.exit(1);
+          }
+
+          let parsed;
+          try {
+            parsed = JSON.parse(jsonText);
+          } catch (err) {
+            console.error(`::error::FIREBASE_ANDROID_JSON_BASE64 decoded text is not valid JSON (${err.message}).`);
+            process.exit(1);
+          }
+
+          if (!parsed || typeof parsed !== 'object' || !parsed.project_info || !Array.isArray(parsed.client)) {
+            console.error('::error::Decoded JSON does not look like a Firebase google-services.json file (missing project_info or client).');
+            process.exit(1);
+          }
+
+          fs.writeFileSync('android/app/google-services.json', JSON.stringify(parsed, null, 2));
+          console.log('Wrote android/app/google-services.json successfully.');
+          EOF
 
       - name: Configure Huxfer Android app
         run: node scripts/prepare-android.mjs
 
       - name: Sync Capacitor plugins
-        env:
-          HUXFER_APP_URL: ${{ secrets.HUXFER_APP_URL }}
         run: npx cap sync android
 
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Print debug signing certificate SHA-1
         if: always()
