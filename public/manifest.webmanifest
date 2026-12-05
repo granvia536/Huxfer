@@ -1,0 +1,17 @@
+{
+  "name": "Huxfer",
+  "short_name": "Huxfer",
+  "description": "Personal finance and spending insights",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07152f",
+  "theme_color": "#07152f",
+  "icons": [
+    {
+      "src": "/huxfer-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
