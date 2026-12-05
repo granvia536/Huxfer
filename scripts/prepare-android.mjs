@@ -30,7 +30,10 @@ if (fs.existsSync(rootGradlePath)) {
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let appGradle = fs.readFileSync(appGradlePath, 'utf8');
-  if (!appGradle.includes("com.google.gms.google-services")) {
+  if (
+    fs.existsSync(path.join(androidDir, 'app', 'google-services.json')) &&
+    !appGradle.includes("com.google.gms.google-services")
+  ) {
     appGradle += "\n\n// Firebase Android configuration for native Google sign-in.\napply plugin: 'com.google.gms.google-services'\n";
     fs.writeFileSync(appGradlePath, appGradle);
   }
