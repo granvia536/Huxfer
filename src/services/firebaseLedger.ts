@@ -493,6 +493,39 @@ export async function loadOrSeedUserLedger(
     }
   }
 
+  const gymDefault = DEFAULT_CATEGORIES.find((category) => category.id === 'cat_gym');
+  if (
+    gymDefault &&
+    !finalCategories.some(
+      (category) =>
+        category.id === gymDefault.id ||
+        category.name.trim().toLowerCase() === gymDefault.name.toLowerCase()
+    )
+  ) {
+    finalCategories.push({ ...gymDefault });
+    ops.push({
+      kind: 'set',
+      path: `users/${uid}/categories`,
+      id: gymDefault.id,
+      data: buildCategoryPayload(uid, gymDefault, true),
+    });
+  }
+
+  if (
+    typeof meta.categoriesSeedVersion !== 'number' ||
+    meta.categoriesSeedVersion < LATEST_CATEGORIES_SEED_VERSION
+  ) {
+    ops.push({
+      kind: 'update',
+      path: 'users',
+      id: uid,
+      data: {
+        categoriesSeedVersion: LATEST_CATEGORIES_SEED_VERSION,
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
   // If Firestore has 0 statements & 0 rules while local session had data, import local items once
   let importedLocalCount = 0;
   let finalStatements = statements;
