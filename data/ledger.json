@@ -1,6 +1,6 @@
 {
   "currency": "EUR",
-  "categoriesSeedVersion": 5,
+  "categoriesSeedVersion": 6,
   "accounts": [
     {
       "id": "acc_checking",
@@ -195,6 +195,14 @@
       "kind": "transfer",
       "color": "#57534E",
       "description": "Credit card bill payments (pago tarjeta), loan repayments, financing payments"
+    },
+    {
+      "id": "cat_gym",
+      "name": "Gym",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#0F766E",
+      "description": "Gym memberships, fitness clubs, sports facilities, classes, personal training"
     }
   ],
   "statements": [],
