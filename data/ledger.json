@@ -4,26 +4,26 @@
   "accounts": [
     {
       "id": "acc_checking",
-      "name": "Current Account 1",
+      "name": "Credit Card",
       "institution": "Santander",
-      "accountType": "checking",
+      "accountType": "credit_card",
       "lastFour": "8506",
       "color": "#0F172A"
     },
     {
       "id": "acc_credit",
-      "name": "Everyday Credit Card",
-      "institution": "Banco Santander",
-      "accountType": "credit_card",
-      "lastFour": "",
+      "name": "Everyday Current Account",
+      "institution": "Santander",
+      "accountType": "checking",
+      "lastFour": "9794",
       "color": "#0D9488"
     },
     {
       "id": "acc_secondary",
-      "name": "Current Account 2",
-      "institution": "Bank Account 3",
+      "name": "Business Account",
+      "institution": "Santander",
       "accountType": "checking",
-      "lastFour": "",
+      "lastFour": "5915",
       "color": "#2563EB"
     }
   ],
