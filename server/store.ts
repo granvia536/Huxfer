@@ -346,12 +346,27 @@ export function readLedgerState(): LedgerState {
       migrated = true;
     }
 
+    if (seedVersion < 6) {
+      const gymCategory = DEFAULT_CATEGORIES.find((category) => category.id === 'cat_gym');
+      if (
+        gymCategory &&
+        !categories.some(
+          (category) =>
+            category.id === gymCategory.id ||
+            category.name.trim().toLowerCase() === gymCategory.name.toLowerCase()
+        )
+      ) {
+        categories.push({ ...gymCategory });
+      }
+      migrated = true;
+    }
+
     const result: LedgerState = {
       currency:
         typeof parsed.currency === 'string' && parsed.currency
           ? parsed.currency
           : 'USD',
-      categoriesSeedVersion: 5,
+      categoriesSeedVersion: 6,
       accounts,
       categories,
       statements,
