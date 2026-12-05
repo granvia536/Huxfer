@@ -68,6 +68,41 @@ export function readLedgerState(): LedgerState {
     const seedVersion = typeof parsed.categoriesSeedVersion === 'number' ? parsed.categoriesSeedVersion : 1;
     let migrated = false;
 
+    // Keep the three known Santander accounts correctly identified on existing ledgers.
+    const accountIdentityById: Record<string, Pick<BankAccount, 'name' | 'institution' | 'accountType' | 'lastFour'>> = {
+      acc_checking: {
+        name: 'Credit Card',
+        institution: 'Santander',
+        accountType: 'credit_card',
+        lastFour: '8506',
+      },
+      acc_credit: {
+        name: 'Everyday Current Account',
+        institution: 'Santander',
+        accountType: 'checking',
+        lastFour: '9794',
+      },
+      acc_secondary: {
+        name: 'Business Account',
+        institution: 'Santander',
+        accountType: 'checking',
+        lastFour: '5915',
+      },
+    };
+    for (const account of accounts) {
+      const identity = accountIdentityById[account.id];
+      if (
+        identity &&
+        (account.name !== identity.name ||
+          account.institution !== identity.institution ||
+          account.accountType !== identity.accountType ||
+          account.lastFour !== identity.lastFour)
+      ) {
+        Object.assign(account, identity);
+        migrated = true;
+      }
+    }
+
     const defaultAccId = accounts[0].id;
     const statements = Array.isArray(parsed.statements)
       ? parsed.statements.map((s) => ({
