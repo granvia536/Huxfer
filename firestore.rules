@@ -267,7 +267,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if false;
       allow create: if isOwner(userId) &&
         isValidUserLedgerMeta(incoming(), userId) &&
@@ -287,7 +287,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /accounts/{accountId} {
-        allow get: if isOwner(userId) && isValidId(accountId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(accountId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(accountId) &&
@@ -310,7 +310,7 @@ service cloud.firestore {
       }
 
       match /categories/{categoryId} {
-        allow get: if isOwner(userId) && isValidId(categoryId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(categoryId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(categoryId) &&
@@ -333,7 +333,7 @@ service cloud.firestore {
       }
 
       match /statements/{statementId} {
-        allow get: if isOwner(userId) && isValidId(statementId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(statementId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(statementId) &&
@@ -358,7 +358,7 @@ service cloud.firestore {
       }
 
       match /transactions/{transactionId} {
-        allow get: if isOwner(userId) && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(transactionId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(transactionId) &&
@@ -383,7 +383,7 @@ service cloud.firestore {
       }
 
       match /merchantRules/{ruleId} {
-        allow get: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(ruleId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(ruleId) &&
@@ -407,7 +407,7 @@ service cloud.firestore {
       }
 
       match /aiInsights/{insightId} {
-        allow get: if isOwner(userId) && isValidId(insightId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(insightId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isOwner(userId) &&
           isValidId(insightId) &&

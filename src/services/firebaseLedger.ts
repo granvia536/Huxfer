@@ -292,8 +292,14 @@ export async function loadOrSeedUserLedger(
       : {
           currency: localFallbackState?.currency || 'EUR',
           categoriesSeedVersion: LATEST_CATEGORIES_SEED_VERSION,
-          accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
-          categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+          accounts:
+            localFallbackState?.accounts?.length
+              ? localFallbackState.accounts.map((a) => ({ ...a }))
+              : DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
+          categories:
+            localFallbackState?.categories?.length
+              ? localFallbackState.categories.map((c) => ({ ...c }))
+              : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
           statements: [],
           transactions: [],
           merchantRules: [],
