@@ -13,7 +13,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, GoogleAuthProvider, type User } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import type {
   AccountType,
   BankAccount,
@@ -251,7 +253,17 @@ export default function App() {
     setIsSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (Capacitor.isNativePlatform()) {
+        const nativeResult = await FirebaseAuthentication.signInWithGoogle({
+          skipNativeAuth: true,
+        });
+        const credential = GoogleAuthProvider.credential(
+          nativeResult.credential?.idToken
+        );
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user') {
@@ -272,6 +284,9 @@ export default function App() {
   const handleSignOut = async () => {
     setAuthError(null);
     setCloudNotice(null);
+    if (Capacitor.isNativePlatform()) {
+      await FirebaseAuthentication.signOut();
+    }
     await signOut(auth);
   };
 
