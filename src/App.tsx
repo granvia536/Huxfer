@@ -1,20 +1,53 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  Cloud,
   FileSpreadsheet,
   LayoutDashboard,
   ListTree,
+  LogIn,
+  LogOut,
   Menu,
   PiggyBank,
   RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import type {
   AccountType,
+  BankAccount,
+  BankStatement,
+  CategoryDefinition,
   CategoryKind,
   LedgerResponse,
+  LedgerState,
+  MerchantRule,
+  SavingsInsight,
+  Transaction,
 } from './types/ledger';
+import { auth, googleProvider } from './firebase';
+import {
+  createAccountInFirestore,
+  createCategoryInFirestore,
+  deleteRuleFromFirestore,
+  deleteStatementFromFirestore,
+  loadOrSeedUserLedger,
+  persistTransactionAndRuleChangesInFirestore,
+  reassignStatementInFirestore,
+  replaceAiInsightsInFirestore,
+  resetLedgerInFirestore,
+  saveUploadedStatementsToFirestore,
+  updateAccountInFirestore,
+  updateCategoryBudgetInFirestore,
+  updateInsightStatusInFirestore,
+} from './services/firebaseLedger';
+import {
+  buildDeterministicInsights,
+  buildForecastReport,
+  normalizeMerchantKey,
+} from '../server/analytics';
+import { cleanMerchantName, recomputeStatementTotals } from './utils/ledgerDefaults';
 import { UploadStatementsPanel } from './components/UploadStatementsPanel';
 import { AccountsCoverageSection } from './components/AccountsCoverageSection';
 import { MonthlyExpensesView } from './components/MonthlyExpensesView';
@@ -36,7 +69,14 @@ export default function App() {
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
   const [includeTransfers, setIncludeTransfers] = useState<boolean>(false);
 
-  const [data, setData] = useState<LedgerResponse | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+
+  const [cloudState, setCloudState] = useState<LedgerState | null>(null);
+  const [localData, setLocalData] = useState<LedgerResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -69,7 +109,18 @@ export default function App() {
     if (isNetworkError(err)) {
       return 'Could not reach the server (temporary network drop or server waking up). Please tap Analyze again—your queued PDF is still ready.';
     }
-    return err instanceof Error && err.message ? err.message : fallback;
+    if (err instanceof Error && err.message) {
+      try {
+        const parsed = JSON.parse(err.message) as { error?: string };
+        if (parsed && typeof parsed.error === 'string') {
+          return parsed.error;
+        }
+      } catch {
+        // Not JSON
+      }
+      return err.message;
+    }
+    return fallback;
   };
 
   const safeReadJson = async <T,>(res: Response): Promise<T> => {
@@ -106,25 +157,123 @@ export default function App() {
     [targetMonth, selectedAccountId, includeTransfers]
   );
 
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  const firebaseUid = firebaseUser?.uid ?? null;
+
   const fetchLedger = useCallback(
     async (month = targetMonth, accId = selectedAccountId, transfers = includeTransfers) => {
+      if (!authReady) return;
+      setLoading(true);
+      setLoadError(null);
       try {
-        setLoadError(null);
-        const res = await fetch(`/api/ledger${querySuffix(month, accId, transfers)}`);
-        const json = await safeReadJson<LedgerResponse>(res);
-        setData(json);
+        if (firebaseUid) {
+          let localSeed: LedgerState | null = null;
+          try {
+            const localRes = await fetch(`/api/ledger${querySuffix(month, accId, transfers)}`);
+            if (localRes.ok) {
+              const localJson = (await localRes.json()) as LedgerResponse;
+              localSeed = localJson.state;
+            }
+          } catch {
+            localSeed = null;
+          }
+          const { state: fsState, importedLocalCount } = await loadOrSeedUserLedger(
+            firebaseUid,
+            localSeed
+          );
+          setCloudState(fsState);
+          if (importedLocalCount > 0) {
+            setCloudNotice(
+              `Imported ${importedLocalCount} existing ${importedLocalCount === 1 ? 'transaction' : 'transactions'} into your Firebase database.`
+            );
+          }
+        } else {
+          setCloudState(null);
+          const res = await fetch(`/api/ledger${querySuffix(month, accId, transfers)}`);
+          const json = await safeReadJson<LedgerResponse>(res);
+          setLocalData(json);
+        }
       } catch (err) {
-        setLoadError(formatClientError(err, 'Unable to connect to server.'));
+        setLoadError(formatClientError(err, 'Unable to load ledger.'));
       } finally {
         setLoading(false);
       }
     },
-    [querySuffix, targetMonth, selectedAccountId, includeTransfers]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [authReady, firebaseUid]
   );
 
   useEffect(() => {
-    fetchLedger();
+    void fetchLedger();
   }, [fetchLedger]);
+
+  useEffect(() => {
+    if (!authReady || firebaseUid) return;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/ledger${querySuffix(targetMonth, selectedAccountId, includeTransfers)}`);
+        const json = await safeReadJson<LedgerResponse>(res);
+        setLocalData(json);
+      } catch (err) {
+        setLoadError(formatClientError(err, 'Unable to load ledger.'));
+      }
+    })();
+  }, [authReady, firebaseUid, targetMonth, selectedAccountId, includeTransfers, querySuffix]);
+
+  const data: LedgerResponse | null = useMemo(() => {
+    if (firebaseUser && cloudState) {
+      return {
+        state: cloudState,
+        forecast: buildForecastReport(
+          cloudState,
+          targetMonth,
+          includeTransfers,
+          selectedAccountId
+        ),
+        deterministicInsights: buildDeterministicInsights(
+          cloudState,
+          includeTransfers,
+          selectedAccountId
+        ),
+      };
+    }
+    return localData;
+  }, [firebaseUser, cloudState, localData, targetMonth, includeTransfers, selectedAccountId]);
+
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError(null);
+      } else {
+        setAuthError(
+          formatClientError(
+            err,
+            'Google sign-in could not complete. Please allow popups and try again.'
+          )
+        );
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    setCloudNotice(null);
+    await signOut(auth);
+  };
 
   const handleUploadFiles = async (
     items: Array<{ file: File; accountId: string }>,
@@ -152,6 +301,10 @@ export default function App() {
         if (overrideMonth) {
           formData.append('statementMonth', overrideMonth);
         }
+        if (firebaseUser && cloudState) {
+          formData.append('stateless', 'true');
+          formData.append('clientContext', JSON.stringify(cloudState));
+        }
         return formData;
       };
 
@@ -165,7 +318,9 @@ export default function App() {
         deterministicInsights?: LedgerResponse['deterministicInsights'];
         importedTransactionsCount?: number;
         skippedDuplicatesCount?: number;
-        uploadedStatements?: unknown[];
+        uploadedStatements?: BankStatement[];
+        importedTransactions?: Transaction[];
+        updatedAccounts?: BankAccount[];
         parserNotices?: string[];
       };
 
@@ -277,8 +432,56 @@ export default function App() {
         }
       }
 
-      if (finalPayload.state && finalPayload.forecast) {
-        setData({
+      if (firebaseUser && cloudState) {
+        const newStatements = Array.isArray(finalPayload.uploadedStatements)
+          ? finalPayload.uploadedStatements
+          : [];
+        const newTransactions = Array.isArray(finalPayload.importedTransactions)
+          ? finalPayload.importedTransactions
+          : [];
+        const updatedAccounts = Array.isArray(finalPayload.updatedAccounts)
+          ? finalPayload.updatedAccounts
+          : [];
+        const nextCurrency =
+          finalPayload.state?.currency && finalPayload.state.currency !== cloudState.currency
+            ? finalPayload.state.currency
+            : cloudState.currency;
+
+        if (newStatements.length > 0 || newTransactions.length > 0) {
+          setUploadProgress('Saving statements to Firebase...');
+          await saveUploadedStatementsToFirestore(firebaseUser.uid, {
+            newStatements,
+            newTransactions,
+            nextCurrency,
+            previousCurrency: cloudState.currency,
+          });
+        }
+        for (const acc of updatedAccounts) {
+          await updateAccountInFirestore(firebaseUser.uid, acc);
+        }
+
+        if (finalPayload.state) {
+          setCloudState(finalPayload.state);
+        } else {
+          setCloudState((prev) => {
+            if (!prev) return prev;
+            const accMap = new Map(prev.accounts.map((a) => [a.id, a]));
+            for (const acc of updatedAccounts) accMap.set(acc.id, acc);
+            return {
+              ...prev,
+              currency: nextCurrency,
+              accounts: Array.from(accMap.values()),
+              statements: [...newStatements, ...prev.statements].sort((a, b) =>
+                b.statementMonth.localeCompare(a.statementMonth)
+              ),
+              transactions: [...newTransactions, ...prev.transactions].sort((a, b) =>
+                b.date.localeCompare(a.date)
+              ),
+            };
+          });
+        }
+      } else if (finalPayload.state && finalPayload.forecast) {
+        setLocalData({
           state: finalPayload.state,
           forecast: finalPayload.forecast,
           deterministicInsights: finalPayload.deterministicInsights ?? [],
@@ -322,17 +525,45 @@ export default function App() {
   const mutateLedger = async (url: string, options: RequestInit) => {
     const res = await fetch(`${url}${querySuffix()}`, options);
     const json = await safeReadJson<LedgerResponse>(res);
-    setData(json);
+    setLocalData(json);
   };
 
   const handleRunAiAudit = async () => {
     setIsAuditing(true);
     setAuditError(null);
     try {
-      await mutateLedger('/api/insights/analyze', { method: 'POST' });
+      if (firebaseUser && cloudState) {
+        const res = await fetch(`/api/insights/analyze${querySuffix()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: cloudState }),
+        });
+        const json = await safeReadJson<{
+          newAiInsights: SavingsInsight[];
+          lastAiAuditAt: string;
+        }>(res);
+        const oldIds = cloudState.aiInsights.map((i) => i.id);
+        await replaceAiInsightsInFirestore(
+          firebaseUser.uid,
+          oldIds,
+          json.newAiInsights,
+          json.lastAiAuditAt
+        );
+        setCloudState((prev) =>
+          prev
+            ? {
+                ...prev,
+                aiInsights: json.newAiInsights,
+                lastAiAuditAt: json.lastAiAuditAt,
+              }
+            : prev
+        );
+      } else {
+        await mutateLedger('/api/insights/analyze', { method: 'POST' });
+      }
     } catch (err) {
       setAuditError(
-        err instanceof Error ? err.message : 'Savings audit failed.'
+        formatClientError(err, 'Savings audit failed.')
       );
     } finally {
       setIsAuditing(false);
@@ -343,13 +574,588 @@ export default function App() {
     setIsRecategorizing(true);
     setRecategorizeError(null);
     try {
-      await mutateLedger('/api/transactions/recategorize', { method: 'POST' });
+      if (firebaseUser && cloudState) {
+        const res = await fetch(`/api/transactions/recategorize${querySuffix()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: cloudState }),
+        });
+        const json = await safeReadJson<
+          LedgerResponse & { updatedTransactions?: Transaction[] }
+        >(res);
+        const changedTx = json.updatedTransactions ?? [];
+        const prevStmtTotals = new Map(
+          cloudState.statements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
+        );
+        const changedStmts = json.state.statements.filter(
+          (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
+        );
+        if (changedTx.length > 0 || changedStmts.length > 0) {
+          await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
+            updatedTransactions: changedTx,
+            createdRules: [],
+            updatedRules: [],
+            deletedRuleIds: [],
+            updatedStatements: changedStmts,
+          });
+        }
+        setCloudState(json.state);
+      } else {
+        await mutateLedger('/api/transactions/recategorize', { method: 'POST' });
+      }
     } catch (err) {
       setRecategorizeError(
-        err instanceof Error ? err.message : 'Unable to re-classify transactions.'
+        formatClientError(err, 'Unable to re-classify transactions.')
       );
     } finally {
       setIsRecategorizing(false);
+    }
+  };
+
+  const handleUpdateTransactionCategory = async (
+    txId: string,
+    category: string,
+    createRule = false,
+    applyToMatching = false,
+    removeRule = false
+  ) => {
+    if (firebaseUser && cloudState) {
+      const targetTx = cloudState.transactions.find((t) => t.id === txId);
+      if (!targetTx) return;
+      const validCat = cloudState.categories.find((c) => c.name === category.trim());
+      if (!validCat) return;
+
+      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
+      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
+      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
+      const prevStmtTotals = new Map(
+        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
+      );
+
+      const updatedTxIds = new Set<string>();
+      const createdRules: MerchantRule[] = [];
+      const updatedRules: MerchantRule[] = [];
+      const deletedRuleIds: string[] = [];
+
+      const derivedPattern = normalizeMerchantKey(
+        cleanMerchantName(targetTx.merchant || targetTx.rawDescription)
+      );
+
+      if (removeRule && derivedPattern.length >= 2) {
+        for (let i = nextRules.length - 1; i >= 0; i--) {
+          const r = nextRules[i];
+          if (
+            normalizeMerchantKey(r.pattern) === derivedPattern ||
+            r.pattern.toLowerCase() === derivedPattern.toLowerCase()
+          ) {
+            deletedRuleIds.push(r.id);
+            nextRules.splice(i, 1);
+          }
+        }
+      }
+
+      const mainTx = nextTransactions.find((t) => t.id === txId);
+      if (mainTx) {
+        mainTx.category = validCat.name;
+        mainTx.confidence = 1;
+        mainTx.classificationSource = 'user_override';
+        updatedTxIds.add(mainTx.id);
+      }
+
+      if (createRule && derivedPattern.length >= 2) {
+        const existingRule = nextRules.find(
+          (r) =>
+            normalizeMerchantKey(r.pattern) === derivedPattern ||
+            r.pattern.toLowerCase() === derivedPattern.toLowerCase()
+        );
+        if (existingRule) {
+          existingRule.pattern = derivedPattern;
+          existingRule.category = validCat.name;
+          existingRule.updatedAt = new Date().toISOString();
+          existingRule.hitCount += 1;
+          updatedRules.push(existingRule);
+        } else {
+          const newRule: MerchantRule = {
+            id: `rule_${crypto.randomUUID()}`,
+            pattern: derivedPattern,
+            category: validCat.name,
+            updatedAt: new Date().toISOString(),
+            hitCount: 1,
+          };
+          nextRules.unshift(newRule);
+          createdRules.push(newRule);
+        }
+
+        if (applyToMatching) {
+          for (const tx of nextTransactions) {
+            if (tx.id === txId) continue;
+            const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+            const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+            if (rawHay.includes(derivedPattern) || normHay.includes(derivedPattern)) {
+              tx.category = validCat.name;
+              tx.confidence = 1;
+              tx.classificationSource = 'learned_rule';
+              updatedTxIds.add(tx.id);
+            }
+          }
+        }
+      }
+
+      const nextState: LedgerState = {
+        ...cloudState,
+        transactions: nextTransactions,
+        merchantRules: nextRules,
+        statements: nextStatements,
+      };
+      recomputeStatementTotals(nextState);
+      const changedStatements = nextStatements.filter(
+        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
+      );
+      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
+
+      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
+        updatedTransactions,
+        createdRules,
+        updatedRules,
+        deletedRuleIds,
+        updatedStatements: changedStatements,
+      });
+      setCloudState(nextState);
+    } else {
+      await mutateLedger(`/api/transactions/${txId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category,
+          createRule,
+          applyToMatching,
+          removeRule,
+        }),
+      });
+    }
+  };
+
+  const handleAddCategory = async (cat: {
+    name: string;
+    kind: CategoryKind;
+    monthlyBudget: number | null;
+    description: string;
+  }) => {
+    if (firebaseUser && cloudState) {
+      const cleanName = cat.name.trim().slice(0, 48);
+      if (!cleanName) throw new Error('Category name is required.');
+      if (
+        cloudState.categories.some(
+          (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+        )
+      ) {
+        throw new Error('A category with this name already exists.');
+      }
+      const newCat: CategoryDefinition = {
+        id: `cat_${crypto.randomUUID()}`,
+        name: cleanName,
+        kind: cat.kind,
+        monthlyBudget:
+          typeof cat.monthlyBudget === 'number' &&
+          Number.isFinite(cat.monthlyBudget) &&
+          cat.monthlyBudget >= 0
+            ? Math.round(cat.monthlyBudget * 100) / 100
+            : null,
+        color: '#334155',
+        description:
+          cat.description.trim().slice(0, 140) ||
+          `Custom ${cat.kind} spending category`,
+      };
+      await createCategoryInFirestore(firebaseUser.uid, newCat);
+      setCloudState((prev) =>
+        prev ? { ...prev, categories: [...prev.categories, newCat] } : prev
+      );
+    } else {
+      await mutateLedger('/api/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cat),
+      });
+    }
+  };
+
+  const handleUpdateCategoryBudget = async (id: string, monthlyBudget: number | null) => {
+    if (firebaseUser && cloudState) {
+      await updateCategoryBudgetInFirestore(firebaseUser.uid, id, monthlyBudget);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              categories: prev.categories.map((c) =>
+                c.id === id ? { ...c, monthlyBudget } : c
+              ),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/categories/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monthlyBudget }),
+      });
+    }
+  };
+
+  const handleAddRule = async (rule: {
+    pattern: string;
+    category: string;
+    applyToExisting?: boolean;
+  }) => {
+    if (firebaseUser && cloudState) {
+      const rawPattern = rule.pattern.trim().slice(0, 80);
+      const normPattern = normalizeMerchantKey(rawPattern);
+      if (rawPattern.length < 2 || normPattern.length < 2) {
+        throw new Error('Please enter a company name or keyword (at least 2 characters).');
+      }
+      const validCat = cloudState.categories.find((c) => c.name === rule.category.trim());
+      if (!validCat) throw new Error('Selected category does not exist.');
+
+      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
+      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
+      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
+      const prevStmtTotals = new Map(
+        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
+      );
+
+      const createdRules: MerchantRule[] = [];
+      const updatedRules: MerchantRule[] = [];
+      const updatedTxIds = new Set<string>();
+
+      const existingRule = nextRules.find(
+        (r) =>
+          normalizeMerchantKey(r.pattern) === normPattern ||
+          r.pattern.toLowerCase() === rawPattern.toLowerCase()
+      );
+      if (existingRule) {
+        existingRule.pattern = rawPattern;
+        existingRule.category = validCat.name;
+        existingRule.updatedAt = new Date().toISOString();
+        existingRule.hitCount += 1;
+        updatedRules.push(existingRule);
+      } else {
+        const created: MerchantRule = {
+          id: `rule_${crypto.randomUUID()}`,
+          pattern: rawPattern,
+          category: validCat.name,
+          updatedAt: new Date().toISOString(),
+          hitCount: 1,
+        };
+        nextRules.unshift(created);
+        createdRules.push(created);
+      }
+
+      if (rule.applyToExisting !== false) {
+        for (const tx of nextTransactions) {
+          const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+          const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+          if (rawHay.includes(rawPattern.toLowerCase()) || normHay.includes(normPattern)) {
+            tx.category = validCat.name;
+            tx.confidence = 1;
+            tx.classificationSource = 'learned_rule';
+            updatedTxIds.add(tx.id);
+          }
+        }
+      }
+
+      const nextState: LedgerState = {
+        ...cloudState,
+        merchantRules: nextRules,
+        transactions: nextTransactions,
+        statements: nextStatements,
+      };
+      recomputeStatementTotals(nextState);
+      const changedStatements = nextStatements.filter(
+        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
+      );
+      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
+
+      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
+        updatedTransactions,
+        createdRules,
+        updatedRules,
+        deletedRuleIds: [],
+        updatedStatements: changedStatements,
+      });
+      setCloudState(nextState);
+    } else {
+      await mutateLedger('/api/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rule),
+      });
+    }
+  };
+
+  const handleUpdateRule = async (
+    id: string,
+    updates: { pattern?: string; category?: string; applyToExisting?: boolean }
+  ) => {
+    if (firebaseUser && cloudState) {
+      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
+      const rule = nextRules.find((r) => r.id === id);
+      if (!rule) throw new Error('Company rule not found.');
+
+      if (typeof updates.pattern === 'string' && updates.pattern.trim().length >= 2) {
+        rule.pattern = updates.pattern.trim().slice(0, 80);
+      }
+      if (typeof updates.category === 'string' && updates.category.trim()) {
+        const validCat = cloudState.categories.find((c) => c.name === updates.category!.trim());
+        if (!validCat) throw new Error('Selected category does not exist.');
+        rule.category = validCat.name;
+      }
+      rule.updatedAt = new Date().toISOString();
+
+      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
+      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
+      const prevStmtTotals = new Map(
+        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
+      );
+      const updatedTxIds = new Set<string>();
+
+      if (updates.applyToExisting !== false) {
+        const normPattern = normalizeMerchantKey(rule.pattern);
+        for (const tx of nextTransactions) {
+          const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+          const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+          if (
+            rawHay.includes(rule.pattern.toLowerCase()) ||
+            (normPattern.length >= 2 && normHay.includes(normPattern))
+          ) {
+            tx.category = rule.category;
+            tx.confidence = 1;
+            tx.classificationSource = 'learned_rule';
+            updatedTxIds.add(tx.id);
+          }
+        }
+      }
+
+      const nextState: LedgerState = {
+        ...cloudState,
+        merchantRules: nextRules,
+        transactions: nextTransactions,
+        statements: nextStatements,
+      };
+      recomputeStatementTotals(nextState);
+      const changedStatements = nextStatements.filter(
+        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
+      );
+      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
+
+      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
+        updatedTransactions,
+        createdRules: [],
+        updatedRules: [rule],
+        deletedRuleIds: [],
+        updatedStatements: changedStatements,
+      });
+      setCloudState(nextState);
+    } else {
+      await mutateLedger(`/api/rules/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+    }
+  };
+
+  const handleDeleteRule = async (id: string) => {
+    if (firebaseUser && cloudState) {
+      await deleteRuleFromFirestore(firebaseUser.uid, id);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              merchantRules: prev.merchantRules.filter((r) => r.id !== id),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/rules/${id}`, {
+        method: 'DELETE',
+      });
+    }
+  };
+
+  const handleUpdateAccount = async (
+    id: string,
+    updates: {
+      name?: string;
+      institution?: string;
+      accountType?: AccountType;
+      lastFour?: string;
+    }
+  ) => {
+    if (firebaseUser && cloudState) {
+      const existing = cloudState.accounts.find((a) => a.id === id);
+      if (!existing) return;
+      const updated: BankAccount = {
+        ...existing,
+        name: updates.name?.trim() ? updates.name.trim().slice(0, 50) : existing.name,
+        institution: updates.institution?.trim()
+          ? updates.institution.trim().slice(0, 60)
+          : existing.institution,
+        accountType: updates.accountType ?? existing.accountType,
+        lastFour:
+          typeof updates.lastFour === 'string'
+            ? updates.lastFour.replace(/\D/g, '').slice(-4)
+            : existing.lastFour,
+      };
+      await updateAccountInFirestore(firebaseUser.uid, updated);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: prev.accounts.map((a) => (a.id === id ? updated : a)),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/accounts/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+    }
+  };
+
+  const handleAddAccount = async (acc: {
+    name: string;
+    institution: string;
+    accountType: AccountType;
+    lastFour: string;
+  }) => {
+    if (firebaseUser && cloudState) {
+      const cleanName = acc.name.trim().slice(0, 50);
+      if (!cleanName) throw new Error('Account name is required.');
+      const newAcc: BankAccount = {
+        id: `acc_${crypto.randomUUID()}`,
+        name: cleanName,
+        institution: acc.institution.trim().slice(0, 60) || 'Bank Institution',
+        accountType: acc.accountType || 'checking',
+        lastFour: acc.lastFour.replace(/\D/g, '').slice(-4),
+        color: '#334155',
+      };
+      await createAccountInFirestore(firebaseUser.uid, newAcc);
+      setCloudState((prev) =>
+        prev ? { ...prev, accounts: [...prev.accounts, newAcc] } : prev
+      );
+    } else {
+      await mutateLedger('/api/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(acc),
+      });
+    }
+  };
+
+  const handleDeleteStatement = async (id: string) => {
+    if (firebaseUser && cloudState) {
+      const txIds = cloudState.transactions
+        .filter((t) => t.statementId === id)
+        .map((t) => t.id);
+      await deleteStatementFromFirestore(firebaseUser.uid, id, txIds);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              statements: prev.statements.filter((s) => s.id !== id),
+              transactions: prev.transactions.filter((t) => t.statementId !== id),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/statements/${id}`, {
+        method: 'DELETE',
+      });
+    }
+  };
+
+  const handleReassignStatementAccount = async (stmtId: string, accId: string) => {
+    if (firebaseUser && cloudState) {
+      const stmt = cloudState.statements.find((s) => s.id === stmtId);
+      if (!stmt) return;
+      const updatedStmt: BankStatement = { ...stmt, accountId: accId };
+      const affectedTx = cloudState.transactions
+        .filter((t) => t.statementId === stmtId)
+        .map((t) => ({ ...t, accountId: accId }));
+      await reassignStatementInFirestore(firebaseUser.uid, updatedStmt, affectedTx);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              statements: prev.statements.map((s) =>
+                s.id === stmtId ? updatedStmt : s
+              ),
+              transactions: prev.transactions.map((t) =>
+                t.statementId === stmtId ? { ...t, accountId: accId } : t
+              ),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/statements/${stmtId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: accId }),
+      });
+    }
+  };
+
+  const handleUpdateInsightStatus = async (
+    id: string,
+    status: 'open' | 'saved' | 'dismissed'
+  ) => {
+    if (firebaseUser && cloudState) {
+      await updateInsightStatusInFirestore(firebaseUser.uid, id, status);
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiInsights: prev.aiInsights.map((i) =>
+                i.id === id ? { ...i, status } : i
+              ),
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger(`/api/insights/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+    }
+  };
+
+  const handleResetLedger = async () => {
+    if (firebaseUser && cloudState) {
+      await resetLedgerInFirestore(firebaseUser.uid, {
+        statementIds: cloudState.statements.map((s) => s.id),
+        transactionIds: cloudState.transactions.map((t) => t.id),
+        insightIds: cloudState.aiInsights.map((i) => i.id),
+        ruleIdsToDelete: [],
+      });
+      setCloudState((prev) =>
+        prev
+          ? {
+              ...prev,
+              statements: [],
+              transactions: [],
+              aiInsights: [],
+              lastAiAuditAt: null,
+            }
+          : prev
+      );
+    } else {
+      await mutateLedger('/api/ledger/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearRules: false }),
+      });
     }
   };
 
@@ -432,6 +1238,38 @@ export default function App() {
 
         {state && (
           <div className="p-4 border-t border-slate-200 space-y-3">
+            {firebaseUser ? (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
+                    <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    Firebase Synced
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:text-emerald-950"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    Sign out
+                  </button>
+                </div>
+                <p className="text-[11px] text-emerald-800 truncate">
+                  {firebaseUser.displayName || firebaseUser.email}
+                </p>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-60"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {isSigningIn ? 'Connecting...' : 'Sign in with Google'}
+              </button>
+            )}
+
             <div className="text-xs text-slate-500 space-y-1">
               <div className="flex justify-between">
                 <span>Accounts</span>
@@ -467,11 +1305,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await mutateLedger('/api/ledger/reset', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ clearRules: false }),
-                          });
+                          await handleResetLedger();
                           setConfirmReset(false);
                         }}
                         className="px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded"
@@ -563,7 +1397,28 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {authReady && !firebaseUser && (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {isSigningIn ? 'Signing in...' : 'Sync with Google'}
+              </button>
+            )}
+            {authReady && firebaseUser && (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>Sign out</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
@@ -601,6 +1456,54 @@ export default function App() {
         </nav>
 
         <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full mx-auto space-y-6">
+          {authError && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-900">
+              <span>{authError}</span>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="font-semibold text-red-700 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {cloudNotice && (
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-900">
+              <span>{cloudNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCloudNotice(null)}
+                className="font-semibold text-emerald-800 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {authReady && !firebaseUser && !loading && (
+            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-teal-700 shrink-0" />
+                  Connect your Firebase database
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Sign in with Google to store your statements, transactions, categories, and company rules permanently in Firebase across sessions and devices.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {isSigningIn ? 'Connecting...' : 'Sign in with Google'}
+              </button>
+            </section>
+          )}
           {loading ? (
             <div className="space-y-4">
               <div className="h-32 bg-white border border-slate-200 rounded-xl animate-pulse" />
@@ -731,32 +1634,10 @@ export default function App() {
                       categories={state.categories}
                       calendarProfile={forecast.calendarProfile}
                       currency={state.currency}
-                      onUpdateAccount={async (id, updates) => {
-                        await mutateLedger(`/api/accounts/${id}`, {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify(updates),
-                        });
-                      }}
-                      onAddAccount={async (acc) => {
-                        await mutateLedger('/api/accounts', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify(acc),
-                        });
-                      }}
-                      onDeleteStatement={async (id) => {
-                        await mutateLedger(`/api/statements/${id}`, {
-                          method: 'DELETE',
-                        });
-                      }}
-                      onReassignStatementAccount={async (stmtId, accId) => {
-                        await mutateLedger(`/api/statements/${stmtId}`, {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ accountId: accId }),
-                        });
-                      }}
+                      onUpdateAccount={handleUpdateAccount}
+                      onAddAccount={handleAddAccount}
+                      onDeleteStatement={handleDeleteStatement}
+                      onReassignStatementAccount={handleReassignStatementAccount}
                       onSelectMonthForForecast={(mIdx) => {
                         setTargetMonth(mIdx);
                         setActiveTab('forecast');
@@ -784,36 +1665,8 @@ export default function App() {
                     requestedMonth={requestedExpenseMonth}
                     onSelectAccountId={(id) => setSelectedAccountId(id)}
                     onToggleTransfers={(val) => setIncludeTransfers(val)}
-                    onUpdateTransactionCategory={async (
-                      txId,
-                      category,
-                      createRule,
-                      applyToMatching,
-                      removeRule
-                    ) => {
-                      await mutateLedger(`/api/transactions/${txId}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          category,
-                          createRule,
-                          applyToMatching,
-                          removeRule,
-                        }),
-                      });
-                    }}
-                    onAddCategory={async (cat: {
-                      name: string;
-                      kind: CategoryKind;
-                      monthlyBudget: number | null;
-                      description: string;
-                    }) => {
-                      await mutateLedger('/api/categories', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(cat),
-                      });
-                    }}
+                    onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onAddCategory={handleAddCategory}
                     onRecategorize={handleRecategorize}
                     onGoToUpload={() => setActiveTab('overview')}
                   />
@@ -831,36 +1684,8 @@ export default function App() {
                     onChangeTargetMonth={(m) => setTargetMonth(m)}
                     onChangeAccountId={(id) => setSelectedAccountId(id)}
                     onToggleTransfers={(val) => setIncludeTransfers(val)}
-                    onUpdateTransactionCategory={async (
-                      txId,
-                      category,
-                      createRule,
-                      applyToMatching,
-                      removeRule
-                    ) => {
-                      await mutateLedger(`/api/transactions/${txId}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          category,
-                          createRule,
-                          applyToMatching,
-                          removeRule,
-                        }),
-                      });
-                    }}
-                    onAddCategory={async (cat: {
-                      name: string;
-                      kind: CategoryKind;
-                      monthlyBudget: number | null;
-                      description: string;
-                    }) => {
-                      await mutateLedger('/api/categories', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(cat),
-                      });
-                    }}
+                    onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onAddCategory={handleAddCategory}
                     onOpenMonthlyExpenses={() => setActiveTab('expenses')}
                     onGoToUpload={() => setActiveTab('overview')}
                   />
@@ -875,62 +1700,12 @@ export default function App() {
                     currency={state.currency}
                     selectedAccountId={selectedAccountId}
                     onSelectAccountId={(id) => setSelectedAccountId(id)}
-                    onUpdateTransactionCategory={async (
-                      txId,
-                      category,
-                      createRule,
-                      applyToMatching,
-                      removeRule
-                    ) => {
-                      await mutateLedger(`/api/transactions/${txId}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          category,
-                          createRule,
-                          applyToMatching,
-                          removeRule,
-                        }),
-                      });
-                    }}
-                    onAddCategory={async (cat: {
-                      name: string;
-                      kind: CategoryKind;
-                      monthlyBudget: number | null;
-                      description: string;
-                    }) => {
-                      await mutateLedger('/api/categories', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(cat),
-                      });
-                    }}
-                    onUpdateCategoryBudget={async (id, monthlyBudget) => {
-                      await mutateLedger(`/api/categories/${id}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ monthlyBudget }),
-                      });
-                    }}
-                    onAddRule={async (rule) => {
-                      await mutateLedger('/api/rules', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(rule),
-                      });
-                    }}
-                    onUpdateRule={async (id, updates) => {
-                      await mutateLedger(`/api/rules/${id}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(updates),
-                      });
-                    }}
-                    onDeleteRule={async (id) => {
-                      await mutateLedger(`/api/rules/${id}`, {
-                        method: 'DELETE',
-                      });
-                    }}
+                    onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onAddCategory={handleAddCategory}
+                    onUpdateCategoryBudget={handleUpdateCategoryBudget}
+                    onAddRule={handleAddRule}
+                    onUpdateRule={handleUpdateRule}
+                    onDeleteRule={handleDeleteRule}
                   />
                 )}
 
@@ -947,13 +1722,7 @@ export default function App() {
                     auditError={auditError}
                     onChangeAccountId={(id) => setSelectedAccountId(id)}
                     onRunAiAudit={handleRunAiAudit}
-                    onUpdateInsightStatus={async (id, status) => {
-                      await mutateLedger(`/api/insights/${id}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ status }),
-                      });
-                    }}
+                    onUpdateInsightStatus={handleUpdateInsightStatus}
                     onGoToUpload={() => setActiveTab('overview')}
                   />
                 )}

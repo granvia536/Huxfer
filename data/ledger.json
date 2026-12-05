@@ -1,6 +1,6 @@
 {
   "currency": "EUR",
-  "categoriesSeedVersion": 3,
+  "categoriesSeedVersion": 5,
   "accounts": [
     {
       "id": "acc_checking",
@@ -34,7 +34,7 @@
       "monthlyBudget": null,
       "kind": "essential",
       "color": "#0F172A",
-      "description": "Rent, mortgage, electricity, gas, water, internet, property maintenance"
+      "description": "Rent, mortgage, electricity, gas, water, community HOA fees, home maintenance"
     },
     {
       "id": "cat_groceries",
@@ -42,15 +42,15 @@
       "monthlyBudget": null,
       "kind": "essential",
       "color": "#0D9488",
-      "description": "Supermarkets, food markets, butcher, bakery, household essentials"
+      "description": "Supermarkets (Mercadona, Carrefour, Lidl, Whole Foods), food markets, bakery, household essentials"
     },
     {
       "id": "cat_dining",
-      "name": "Dining & Takeout",
+      "name": "Restaurants & Cafes",
       "monthlyBudget": null,
       "kind": "discretionary",
       "color": "#D97706",
-      "description": "Restaurants, cafes, coffee shops, bars, food delivery"
+      "description": "Restaurants, cafes, coffee shops, bakeries, breakfast spots, bars, food delivery"
     },
     {
       "id": "cat_transport",
@@ -58,15 +58,15 @@
       "monthlyBudget": null,
       "kind": "essential",
       "color": "#2563EB",
-      "description": "Fuel, transit passes, rideshares, parking, tolls, auto maintenance"
+      "description": "Fuel, metro, bus, commuter train, taxi, Uber/Cabify, parking, tolls, auto maintenance"
     },
     {
       "id": "cat_subscriptions",
-      "name": "Subscriptions & Software",
+      "name": "Subscriptions",
       "monthlyBudget": null,
       "kind": "discretionary",
       "color": "#4F46E5",
-      "description": "Streaming services, cloud storage, apps, gym memberships, digital news"
+      "description": "Streaming services, gym memberships, digital news, music, recurring plans"
     },
     {
       "id": "cat_shopping",
@@ -74,7 +74,7 @@
       "monthlyBudget": null,
       "kind": "discretionary",
       "color": "#E11D48",
-      "description": "Apparel, electronics, home goods, online marketplaces, general merchandise"
+      "description": "Home goods, electronics, online marketplaces, general merchandise"
     },
     {
       "id": "cat_health",
@@ -90,23 +90,23 @@
       "monthlyBudget": null,
       "kind": "discretionary",
       "color": "#7C3AED",
-      "description": "Flights, hotels, concerts, cinema, events, recreation"
+      "description": "Flights, hotels, Airbnb, long-distance trains, car rentals, holiday trips"
     },
     {
       "id": "cat_insurance",
-      "name": "Insurance & Bank Fees",
+      "name": "Insurance",
       "monthlyBudget": null,
       "kind": "essential",
       "color": "#64748B",
-      "description": "Health/auto/renters insurance, overdraft fees, wire fees, interest charges"
+      "description": "Health, auto, home, life, and renters insurance policies"
     },
     {
       "id": "cat_transfers",
-      "name": "Transfers & Debt Payments",
+      "name": "Transfers",
       "monthlyBudget": null,
       "kind": "transfer",
       "color": "#475569",
-      "description": "Credit card payments, inter-account transfers, loan repayments, savings transfers"
+      "description": "Inter-account transfers, Bizum, own-account moves, savings transfers"
     },
     {
       "id": "cat_income",
@@ -125,14 +125,6 @@
       "description": "Uncategorized or miscellaneous expenses"
     },
     {
-      "id": "cat_breakfast",
-      "name": "Breakfast & Cafes",
-      "monthlyBudget": null,
-      "kind": "discretionary",
-      "color": "#B45309",
-      "description": "Morning coffee, cafes, bakeries, pastries, breakfast spots"
-    },
-    {
       "id": "cat_telephone",
       "name": "Telephone & Internet",
       "monthlyBudget": null,
@@ -142,11 +134,11 @@
     },
     {
       "id": "cat_ibi",
-      "name": "IBI & Taxes",
+      "name": "IBI",
       "monthlyBudget": null,
       "kind": "essential",
       "color": "#334155",
-      "description": "IBI property tax, municipal taxes, council/waste fees, income or vehicle tax"
+      "description": "IBI property tax (Impuesto sobre Bienes Inmuebles), SUMA property bills"
     },
     {
       "id": "cat_entertainment",
@@ -171,6 +163,38 @@
       "kind": "discretionary",
       "color": "#15803D",
       "description": "Plants, garden centers, nurseries, florists, flowers, pots, soil"
+    },
+    {
+      "id": "cat_taxes",
+      "name": "Taxes",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#1E293B",
+      "description": "Municipal council/waste fees, income tax, vehicle tax, Hacienda, Agencia Tributaria, IRS"
+    },
+    {
+      "id": "cat_software",
+      "name": "Software",
+      "monthlyBudget": null,
+      "kind": "discretionary",
+      "color": "#6366F1",
+      "description": "Apps, cloud storage, AI tools, SaaS, software licenses, productivity suites"
+    },
+    {
+      "id": "cat_bank_fees",
+      "name": "Bank Fees",
+      "monthlyBudget": null,
+      "kind": "essential",
+      "color": "#71717A",
+      "description": "Account maintenance fees, card fees, ATM fees, overdraft charges, wire fees, interest"
+    },
+    {
+      "id": "cat_debt_payments",
+      "name": "Debt Payments",
+      "monthlyBudget": null,
+      "kind": "transfer",
+      "color": "#57534E",
+      "description": "Credit card bill payments (pago tarjeta), loan repayments, financing payments"
     }
   ],
   "statements": [],

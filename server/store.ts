@@ -6,188 +6,22 @@ import type {
   LedgerState,
 } from '../src/types/ledger.ts';
 import { deduplicateCrossStatementTransactions } from './dedup.ts';
+import {
+  DEFAULT_ACCOUNTS,
+  DEFAULT_CATEGORIES,
+  LATEST_CATEGORIES_SEED_VERSION,
+  recomputeStatementTotals,
+} from '../src/utils/ledgerDefaults.ts';
+
+export { DEFAULT_ACCOUNTS, DEFAULT_CATEGORIES, recomputeStatementTotals };
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LEDGER_FILE = path.resolve(DATA_DIR, 'ledger.json');
 
-export const DEFAULT_ACCOUNTS: BankAccount[] = [
-  {
-    id: 'acc_checking',
-    name: 'Current Account 1',
-    institution: 'Bank Account 1',
-    accountType: 'checking',
-    lastFour: '',
-    color: '#0F172A',
-  },
-  {
-    id: 'acc_secondary',
-    name: 'Current Account 2',
-    institution: 'Bank Account 2',
-    accountType: 'checking',
-    lastFour: '',
-    color: '#2563EB',
-  },
-  {
-    id: 'acc_credit',
-    name: 'Credit Card',
-    institution: 'Bank Account 3',
-    accountType: 'credit_card',
-    lastFour: '',
-    color: '#0D9488',
-  },
-];
-
-export const DEFAULT_CATEGORIES: CategoryDefinition[] = [
-  {
-    id: 'cat_groceries',
-    name: 'Groceries',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#0D9488',
-    description: 'Supermarkets (Mercadona, Carrefour, Lidl, Whole Foods), food markets, bakery, household essentials',
-  },
-  {
-    id: 'cat_breakfast',
-    name: 'Breakfast & Cafes',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#B45309',
-    description: 'Morning coffee, cafes, bakeries, pastries, breakfast spots',
-  },
-  {
-    id: 'cat_dining',
-    name: 'Dining & Takeout',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#D97706',
-    description: 'Restaurants, lunch/dinner, bars, food delivery',
-  },
-  {
-    id: 'cat_transport',
-    name: 'Transport',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#2563EB',
-    description: 'Fuel, metro, bus, commuter train, taxi, Uber/Cabify, parking, tolls, auto maintenance',
-  },
-  {
-    id: 'cat_telephone',
-    name: 'Telephone & Internet',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#0284C7',
-    description: 'Mobile phone plans, fiber internet, telecom carriers (Movistar, Vodafone, Orange, O2, AT&T)',
-  },
-  {
-    id: 'cat_housing',
-    name: 'Housing & Utilities',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#0F172A',
-    description: 'Rent, mortgage, electricity, gas, water, community HOA fees, home maintenance',
-  },
-  {
-    id: 'cat_ibi',
-    name: 'IBI & Taxes',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#334155',
-    description: 'IBI property tax, municipal taxes, council/waste fees, income or vehicle tax',
-  },
-  {
-    id: 'cat_travel',
-    name: 'Travel',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#7C3AED',
-    description: 'Flights, hotels, Airbnb, long-distance trains, car rentals, holiday trips',
-  },
-  {
-    id: 'cat_subscriptions',
-    name: 'Subscriptions & Software',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#4F46E5',
-    description: 'Streaming services, cloud storage, apps, gym memberships, digital news',
-  },
-  {
-    id: 'cat_shopping',
-    name: 'Shopping & Retail',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#E11D48',
-    description: 'Home goods, electronics, online marketplaces, general merchandise',
-  },
-  {
-    id: 'cat_clothes_shoes',
-    name: 'Clothes & Shoes',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#BE185D',
-    description: 'Clothing stores, shoe shops, footwear, apparel, fashion accessories',
-  },
-  {
-    id: 'cat_plants',
-    name: 'Plants',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#15803D',
-    description: 'Plants, garden centers, nurseries, florists, flowers, pots, soil',
-  },
-  {
-    id: 'cat_health',
-    name: 'Healthcare & Pharmacy',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#059669',
-    description: 'Doctors, pharmacies, dental, vision, medical supplies',
-  },
-  {
-    id: 'cat_entertainment',
-    name: 'Entertainment',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#9333EA',
-    description: 'Cinema, concerts, museums, events, sports, leisure',
-  },
-  {
-    id: 'cat_insurance',
-    name: 'Insurance & Bank Fees',
-    monthlyBudget: null,
-    kind: 'essential',
-    color: '#64748B',
-    description: 'Health/auto/home insurance, overdraft fees, card/account fees, interest charges',
-  },
-  {
-    id: 'cat_transfers',
-    name: 'Transfers & Debt Payments',
-    monthlyBudget: null,
-    kind: 'transfer',
-    color: '#475569',
-    description: 'Credit card payments, inter-account transfers, loan repayments, savings transfers',
-  },
-  {
-    id: 'cat_income',
-    name: 'Income & Deposits',
-    monthlyBudget: null,
-    kind: 'income',
-    color: '#16A34A',
-    description: 'Payroll direct deposits, refunds, interest earned, reimbursements',
-  },
-  {
-    id: 'cat_other',
-    name: 'Other',
-    monthlyBudget: null,
-    kind: 'discretionary',
-    color: '#94A3B8',
-    description: 'Uncategorized or miscellaneous expenses',
-  },
-];
-
 function createDefaultState(): LedgerState {
   return {
     currency: 'USD',
-    categoriesSeedVersion: 3,
+    categoriesSeedVersion: LATEST_CATEGORIES_SEED_VERSION,
     accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
     statements: [],
@@ -196,42 +30,6 @@ function createDefaultState(): LedgerState {
     aiInsights: [],
     lastAiAuditAt: null,
   };
-}
-
-export function recomputeStatementTotals(state: LedgerState): boolean {
-  const catKindMap = new Map(state.categories.map((c) => [c.name, c.kind]));
-  let changed = false;
-
-  for (const stmt of state.statements) {
-    const stmtTx = state.transactions.filter((t) => t.statementId === stmt.id);
-    const nextOutflow =
-      Math.round(
-        stmtTx
-          .filter((t) => {
-            if (t.type !== 'debit') return false;
-            const kind = catKindMap.get(t.category);
-            return kind !== 'income' && kind !== 'transfer';
-          })
-          .reduce((s, t) => s + t.amount, 0) * 100
-      ) / 100;
-    const nextInflow =
-      Math.round(
-        stmtTx
-          .filter((t) => {
-            if (t.type !== 'credit') return false;
-            const kind = catKindMap.get(t.category);
-            return kind !== 'transfer';
-          })
-          .reduce((s, t) => s + t.amount, 0) * 100
-      ) / 100;
-
-    if (stmt.totalOutflow !== nextOutflow || stmt.totalInflow !== nextInflow) {
-      stmt.totalOutflow = nextOutflow;
-      stmt.totalInflow = nextInflow;
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 function ensureDataDir(): void {
@@ -352,12 +150,173 @@ export function readLedgerState(): LedgerState {
       migrated = true;
     }
 
+    if (seedVersion < 4) {
+      const migrateLegacyDiningName = (name: string): string => {
+        const lower = name.trim().toLowerCase();
+        if (lower === 'dining & takeout' || lower === 'breakfast & cafes') {
+          return 'Restaurants & Cafes';
+        }
+        return name;
+      };
+
+      const restaurantsDef = DEFAULT_CATEGORIES.find((c) => c.id === 'cat_dining')!;
+      const breakfastCat = categories.find(
+        (cat) => cat.id === 'cat_breakfast' || cat.name.trim().toLowerCase() === 'breakfast & cafes'
+      );
+      const breakfastBudget =
+        breakfastCat && typeof breakfastCat.monthlyBudget === 'number'
+          ? breakfastCat.monthlyBudget
+          : null;
+
+      // Remove Breakfast & Cafes and rename/deduplicate Dining & Takeout -> Restaurants & Cafes
+      const nextCategories: CategoryDefinition[] = [];
+      let hasRestaurantsAndCafes = false;
+
+      for (const cat of categories) {
+        const lower = cat.name.trim().toLowerCase();
+        if (cat.id === 'cat_breakfast' || lower === 'breakfast & cafes') {
+          continue;
+        }
+        if (cat.id === 'cat_dining' || lower === 'dining & takeout' || lower === 'restaurants & cafes') {
+          if (!hasRestaurantsAndCafes) {
+            const existingBudget =
+              typeof cat.monthlyBudget === 'number' ? cat.monthlyBudget : null;
+            const mergedBudget =
+              existingBudget !== null && breakfastBudget !== null
+                ? existingBudget + breakfastBudget
+                : existingBudget ?? breakfastBudget;
+            nextCategories.push({
+              ...cat,
+              name: 'Restaurants & Cafes',
+              monthlyBudget: mergedBudget,
+              description: restaurantsDef.description,
+            });
+            hasRestaurantsAndCafes = true;
+          }
+          continue;
+        }
+        nextCategories.push(cat);
+      }
+
+      if (!hasRestaurantsAndCafes) {
+        nextCategories.splice(1, 0, {
+          ...restaurantsDef,
+          monthlyBudget: breakfastBudget,
+        });
+      }
+
+      categories = nextCategories;
+      transactions = transactions.map((t) => ({
+        ...t,
+        category: migrateLegacyDiningName(t.category),
+      }));
+      merchantRules = merchantRules.map((r) => ({
+        ...r,
+        category: migrateLegacyDiningName(r.category),
+      }));
+      if (Array.isArray(parsed.aiInsights)) {
+        parsed.aiInsights = parsed.aiInsights.map((ins) => ({
+          ...ins,
+          category: migrateLegacyDiningName(ins.category),
+        }));
+      }
+      migrated = true;
+    }
+
+    if (seedVersion < 5) {
+      const splitCategoryTarget = (currentCategory: string, textHint: string): string => {
+        const lower = currentCategory.trim().toLowerCase();
+        const hint = textHint.toLowerCase();
+        if (lower === 'subscriptions & software') {
+          return /\b(apple\.com|google\s*play|google|adobe|microsoft|openai|chatgpt|icloud|dropbox|github|figma|notion|1password|bitwarden|software|app store|saas|vpn|antivirus)\b/i.test(
+            hint
+          )
+            ? 'Software'
+            : 'Subscriptions';
+        }
+        if (lower === 'insurance & bank fees') {
+          return /\b(comisi[oó]n|mantenimiento|atm|overdraft|bank fee|interest|service chg|descubierto|cuota tarjeta)\b/i.test(
+            hint
+          )
+            ? 'Bank Fees'
+            : 'Insurance';
+        }
+        if (lower === 'transfers & debt payments') {
+          return /\b(pago tarjeta|cuota tarjeta|liquidaci[oó]n(?: de)? tarjeta|credit card payment|card autopay|payment thank you|pr[eé]stamo|loan|debt|deuda|financiaci[oó]n|^pago\b)\b/i.test(
+            hint
+          )
+            ? 'Debt Payments'
+            : 'Transfers';
+        }
+        if (lower === 'ibi & taxes') {
+          return /\b(ibi|bienes inmuebles)\b/i.test(hint) ? 'IBI' : 'Taxes';
+        }
+        return currentCategory;
+      };
+
+      const splitRenameMap: Record<string, string> = {
+        'subscriptions & software': 'Subscriptions',
+        'insurance & bank fees': 'Insurance',
+        'transfers & debt payments': 'Transfers',
+        'ibi & taxes': 'IBI',
+      };
+
+      const nextCategories: CategoryDefinition[] = [];
+      const seenIds = new Set<string>();
+      const seenNames = new Set<string>();
+
+      for (const cat of categories) {
+        const lower = cat.name.trim().toLowerCase();
+        const renamed = splitRenameMap[lower];
+        const nextName = renamed ?? cat.name;
+        const nextLower = nextName.trim().toLowerCase();
+        if (seenNames.has(nextLower)) continue;
+
+        const matchingDef = DEFAULT_CATEGORIES.find(
+          (d) => d.id === cat.id || d.name.toLowerCase() === nextLower
+        );
+        nextCategories.push({
+          ...cat,
+          name: nextName,
+          description: matchingDef ? matchingDef.description : cat.description,
+        });
+        seenIds.add(cat.id);
+        seenNames.add(nextLower);
+      }
+
+      // Ensure all 8 split default categories (plus any missing defaults) exist
+      for (const defCat of DEFAULT_CATEGORIES) {
+        if (!seenIds.has(defCat.id) && !seenNames.has(defCat.name.toLowerCase())) {
+          nextCategories.push({ ...defCat });
+          seenIds.add(defCat.id);
+          seenNames.add(defCat.name.toLowerCase());
+        }
+      }
+
+      categories = nextCategories;
+      transactions = transactions.map((t) => ({
+        ...t,
+        category: splitCategoryTarget(t.category, `${t.merchant} ${t.rawDescription}`),
+      }));
+      merchantRules = merchantRules.map((r) => ({
+        ...r,
+        category: splitCategoryTarget(r.category, r.pattern),
+      }));
+      if (Array.isArray(parsed.aiInsights)) {
+        parsed.aiInsights = parsed.aiInsights.map((ins) => ({
+          ...ins,
+          category: splitCategoryTarget(ins.category, `${ins.id} ${ins.title} ${ins.merchants?.join(' ') || ''}`),
+        }));
+      }
+      migrated = true;
+    }
+
     const result: LedgerState = {
       currency:
         typeof parsed.currency === 'string' && parsed.currency
           ? parsed.currency
           : 'USD',
-      categoriesSeedVersion: 3,
+      categoriesSeedVersion: 5,
       accounts,
       categories,
       statements,

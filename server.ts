@@ -230,6 +230,7 @@ function resolveAccountIdForStatement(params: {
 interface UploadJob {
   id: string;
   status: 'processing' | 'completed' | 'failed';
+  stateless: boolean;
   totalFiles: number;
   processedFiles: number;
   currentFile: string;
@@ -238,6 +239,9 @@ interface UploadJob {
   importedTransactionsCount: number;
   skippedDuplicatesCount: number;
   uploadedStatements: BankStatement[];
+  importedTransactions: Transaction[];
+  updatedAccounts: BankAccount[];
+  workingState?: LedgerState;
   error?: string;
   targetMonth: number;
   includeTransfers: boolean;
@@ -258,7 +262,7 @@ function pruneOldJobs(): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -315,8 +319,29 @@ async function startServer() {
         typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : 'auto';
       const parserMode: ParserMode =
         req.body?.parserMode === 'local' ? 'local' : 'auto';
+      const isStateless = req.body?.stateless === 'true';
 
-      const initialState = readLedgerState();
+      let clientWorkingState: LedgerState | undefined;
+      if (isStateless && typeof req.body?.clientContext === 'string') {
+        try {
+          const parsedCtx = JSON.parse(req.body.clientContext) as Partial<LedgerState>;
+          clientWorkingState = {
+            currency: typeof parsedCtx.currency === 'string' ? parsedCtx.currency : 'EUR',
+            categoriesSeedVersion: parsedCtx.categoriesSeedVersion,
+            accounts: Array.isArray(parsedCtx.accounts) ? parsedCtx.accounts : [],
+            categories: Array.isArray(parsedCtx.categories) ? parsedCtx.categories : [],
+            statements: Array.isArray(parsedCtx.statements) ? parsedCtx.statements : [],
+            transactions: Array.isArray(parsedCtx.transactions) ? parsedCtx.transactions : [],
+            merchantRules: Array.isArray(parsedCtx.merchantRules) ? parsedCtx.merchantRules : [],
+            aiInsights: Array.isArray(parsedCtx.aiInsights) ? parsedCtx.aiInsights : [],
+            lastAiAuditAt: typeof parsedCtx.lastAiAuditAt === 'string' ? parsedCtx.lastAiAuditAt : null,
+          };
+        } catch {
+          clientWorkingState = undefined;
+        }
+      }
+
+      const initialState = clientWorkingState ?? readLedgerState();
       const { targetMonth, includeTransfers, accountId } = parseQueryParams(
         req,
         initialState
@@ -326,6 +351,7 @@ async function startServer() {
       const job: UploadJob = {
         id: jobId,
         status: 'processing',
+        stateless: Boolean(clientWorkingState),
         totalFiles: files.length,
         processedFiles: 0,
         currentFile: files[0].originalname,
@@ -333,6 +359,9 @@ async function startServer() {
         importedTransactionsCount: 0,
         skippedDuplicatesCount: 0,
         uploadedStatements: [],
+        importedTransactions: [],
+        updatedAccounts: [],
+        workingState: clientWorkingState,
         targetMonth,
         includeTransfers,
         accountId,
@@ -348,7 +377,7 @@ async function startServer() {
             job.currentFile = file.originalname;
             job.statusMessage = undefined;
             const requestedAccountId = fileAccountIds[i] || fallbackAccountId;
-            const state = readLedgerState();
+            const state = job.stateless && job.workingState ? job.workingState : readLedgerState();
 
             const parsed = await parseAndCategorizePdfStatement({
               pdfBuffer: file.buffer,
@@ -380,8 +409,10 @@ async function startServer() {
 
             const targetAcc = state.accounts.find((a) => a.id === resolvedAccountId);
             if (targetAcc) {
+              let accModified = false;
               if (!targetAcc.lastFour && parsed.detectedLastFour) {
                 targetAcc.lastFour = parsed.detectedLastFour;
+                accModified = true;
               }
               if (
                 targetAcc.institution.startsWith('Bank Account') &&
@@ -389,6 +420,10 @@ async function startServer() {
                 parsed.bankName !== 'Bank Statement'
               ) {
                 targetAcc.institution = parsed.bankName;
+                accModified = true;
+              }
+              if (accModified && !job.updatedAccounts.some((a) => a.id === targetAcc.id)) {
+                job.updatedAccounts.push({ ...targetAcc });
               }
             }
 
@@ -437,7 +472,9 @@ async function startServer() {
                   `${file.originalname}: all ${skippedCount} entries were already imported (0 duplicates added).`
                 );
               }
-              writeLedgerState(state);
+              if (!job.stateless) {
+                writeLedgerState(state);
+              }
               job.processedFiles = i + 1;
               continue;
             }
@@ -496,9 +533,12 @@ async function startServer() {
               b.statementMonth.localeCompare(a.statementMonth)
             );
             state.transactions.sort((a, b) => b.date.localeCompare(a.date));
-            writeLedgerState(state);
+            if (!job.stateless) {
+              writeLedgerState(state);
+            }
 
             job.uploadedStatements.push(stmt);
+            job.importedTransactions.push(...categorizedTx);
             job.importedTransactionsCount += categorizedTx.length;
             if (skippedCount > 0) {
               job.parserNotices.push(
@@ -539,7 +579,7 @@ async function startServer() {
     }
 
     if (job.status === 'completed') {
-      const state = readLedgerState();
+      const state = job.stateless && job.workingState ? job.workingState : readLedgerState();
       const { targetMonth, includeTransfers, accountId } = parseQueryParams(
         req,
         state
@@ -551,6 +591,8 @@ async function startServer() {
         processedFiles: job.processedFiles,
         currentFile: job.currentFile,
         uploadedStatements: job.uploadedStatements,
+        importedTransactions: job.importedTransactions,
+        updatedAccounts: job.updatedAccounts,
         importedTransactionsCount: job.importedTransactionsCount,
         skippedDuplicatesCount: job.skippedDuplicatesCount,
         parserNotices: job.parserNotices,
@@ -853,7 +895,11 @@ async function startServer() {
   // Re-classify ML transactions against current categories (preserves manual overrides)
   app.post('/api/transactions/recategorize', async (req, res) => {
     try {
-      const state = readLedgerState();
+      const clientState =
+        req.body && typeof req.body === 'object' && req.body.state
+          ? (req.body.state as LedgerState)
+          : null;
+      const state = clientState ?? readLedgerState();
       const { targetMonth, includeTransfers, accountId } = parseQueryParams(
         req,
         state
@@ -866,7 +912,10 @@ async function startServer() {
       );
 
       if (candidates.length === 0) {
-        res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
+        res.json({
+          updatedTransactions: [],
+          ...buildLedgerResponse(state, targetMonth, includeTransfers, accountId),
+        });
         return;
       }
 
@@ -884,6 +933,7 @@ async function startServer() {
       });
 
       const updateMap = new Map(updates.map((u) => [u.id, u]));
+      const beforeCats = new Map(state.transactions.map((t) => [t.id, `${t.category}|${t.classificationSource}`]));
       state.transactions = applyLearnedRulesToTransactions(
         state.transactions.map((tx) => {
           const hit = updateMap.get(tx.id);
@@ -897,11 +947,19 @@ async function startServer() {
         }),
         state.merchantRules
       );
+      const updatedTransactions = state.transactions.filter(
+        (t) => beforeCats.get(t.id) !== `${t.category}|${t.classificationSource}`
+      );
 
       recomputeStatementTotals(state);
 
-      writeLedgerState(state);
-      res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
+      if (!clientState) {
+        writeLedgerState(state);
+      }
+      res.json({
+        updatedTransactions,
+        ...buildLedgerResponse(state, targetMonth, includeTransfers, accountId),
+      });
     } catch (err) {
       const { status, message } = extractReadableGeminiError(err);
       res.status(status).json({ error: message });
@@ -1153,7 +1211,11 @@ async function startServer() {
   // Run AI savings audit across uploaded statements
   app.post('/api/insights/analyze', async (req, res) => {
     try {
-      const state = readLedgerState();
+      const clientState =
+        req.body && typeof req.body === 'object' && req.body.state
+          ? (req.body.state as LedgerState)
+          : null;
+      const state = clientState ?? readLedgerState();
       const { targetMonth, includeTransfers, accountId } = parseQueryParams(
         req,
         state
@@ -1189,9 +1251,15 @@ async function startServer() {
 
       state.aiInsights = newAiInsights;
       state.lastAiAuditAt = new Date().toISOString();
-      writeLedgerState(state);
+      if (!clientState) {
+        writeLedgerState(state);
+      }
 
-      res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
+      res.json({
+        newAiInsights,
+        lastAiAuditAt: state.lastAiAuditAt,
+        ...buildLedgerResponse(state, targetMonth, includeTransfers, accountId),
+      });
     } catch (err) {
       const { status, message } = extractReadableGeminiError(err);
       res.status(status).json({ error: message });

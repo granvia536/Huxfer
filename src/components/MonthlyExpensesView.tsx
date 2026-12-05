@@ -458,7 +458,7 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
           No monthly expenses uploaded yet
         </h2>
         <p className="text-sm text-slate-600 max-w-lg mx-auto mt-1.5">
-          Upload your monthly bank or credit card PDF statements to see every expense itemized by category like Groceries, Transport, Breakfast &amp; Cafes, Telephone &amp; Internet, IBI &amp; Taxes, and Travel.
+          Upload your monthly bank or credit card PDF statements to see every expense itemized by category like Groceries, Transport, Restaurants &amp; Cafes, Telephone &amp; Internet, IBI, Taxes, and Travel.
         </p>
         <button
           type="button"
@@ -1129,7 +1129,7 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
                       const val = matrixData.notedTransferTotals.get(ym) ?? 0;
                       const transferCatName =
                         categories.find((c) => c.kind === 'transfer')?.name ||
-                        'Transfers & Debt Payments';
+                        'Transfers';
                       return (
                         <td key={ym} className="py-1.5 px-1 text-right">
                           <button

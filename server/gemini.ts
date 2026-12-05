@@ -324,7 +324,7 @@ Rules:
 2. Normalize "merchant" into a clean, concise, human-readable merchant name (e.g., "Whole Foods Market" instead of "POS DEB 4821 WHOLEFDS MKT #1024 AUSTIN TX"). Keep the original statement text in "rawDescription".
 3. "amount" must always be a positive decimal number using "." as decimal separator (e.g., convert European "1.234,56 €" to 1234.56). Use "type": "debit" for money spent, charges, purchases, withdrawals, fees, or outgoing payments; use "type": "credit" for payroll deposits, refunds, cash back, abonos, devoluciones, or incoming card payments.
 4. Assign "category" strictly to ONE of the user's defined category names listed below. Never invent a category name not in the list.
-5. Inter-account transfers and credit card bill payments (e.g., paying a credit card from checking, "pago tarjeta", transferring between own checking/savings accounts) MUST be categorized as "Transfers & Debt Payments" (if present in the defined categories) so multi-account totals never double-count spending.
+5. Inter-account transfers (transferring between own checking/savings accounts, Bizum) MUST be categorized as "Transfers", and credit card bill payments / loan repayments (e.g., paying a credit card from checking, "pago tarjeta") MUST be categorized as "Debt Payments" (if present in the defined categories) so multi-account totals never double-count spending.
 6. Respect any learned merchant rules provided by the user when a merchant matches.
 7. Set "confidence" between 0.0 and 1.0 reflecting how certain the category assignment is.
 8. Convert every transaction's exact posting/transaction date strictly to YYYY-MM-DD (European/Spanish dates like "25/10/2026" or "03-11-26" are DD/MM/YYYY -> "2026-10-25" and "2026-11-03", never swap day and month). NEVER force transactions from different calendar months into a single month: if a statement spans October and November, October items must have YYYY-10-DD dates and November items must have YYYY-11-DD dates. Set "statementMonth" to the statement's primary closing month in YYYY-MM, and detect the 3-letter ISO currency code (e.g. EUR, USD, GBP, COP, MXN, ARS, CAD).
@@ -333,7 +333,7 @@ Rules:
    - Use "credit_card" ONLY for dedicated credit card statements (e.g. Extracto de Tarjeta de Crédito, Crédito Santander, Credit Card Statement, Visa/Mastercard/Amex card bill with credit limit / card billing cycle).
    - Use "savings" for dedicated savings accounts (Cuenta de Ahorro).
 10. Detect the last 4 digits of the account or card number shown at the top/header of the PDF ("detectedLastFour"), and match "matchedAccountId" ONLY to a user account of the SAME accountType:
-   - For credit card statements with masked digits like "**********948506", take the FINAL 4 digits ("8506", never 3 digits like "506"), and ignore any linked "Cuenta de cargo" checking IBAN. On credit card statements, negative "PAGO -315,82 €" rows are card repayments -> type: "credit", category: "Transfers & Debt Payments".
+   - For credit card statements with masked digits like "**********948506", take the FINAL 4 digits ("8506", never 3 digits like "506"), and ignore any linked "Cuenta de cargo" checking IBAN. On credit card statements, negative "PAGO -315,82 €" rows are card repayments -> type: "credit", category: "Debt Payments".
    - For current/checking statements with a spaced IBAN like "ES53 007 5 00 02 2 906 7014 979 4", remove spaces and take the final 4 digits ("9794"). Ignore debit card suffixes inside transaction rows (like "Tarj. :*316400").`;
 
   const extractedText = await tryExtractPdfText(params.pdfBuffer);
@@ -776,7 +776,7 @@ export async function recategorizeTransactionsBatch(params: {
             contents: `Defined Categories (use exact name):\n${categoryListText}\n\nLearned Rules:\n${rulesText}\n\nTransactions to categorize:\n${JSON.stringify(chunk)}`,
             config: {
               systemInstruction:
-                'Classify each transaction strictly into one of the defined categories. Use granular categories (like Breakfast & Cafes for coffee/bakeries, Telephone & Internet for telecom/mobile/fiber bills, IBI & Taxes for municipal/property taxes, Transport for transit/fuel/taxi, Travel for flights/hotels, Groceries for supermarkets). Return JSON array of { id, category, confidence }.',
+                'Classify each transaction strictly into one of the defined categories. Use granular categories (like Restaurants & Cafes for restaurants/coffee/bakeries/delivery, Telephone & Internet for telecom/mobile/fiber bills, IBI for IBI property tax, Taxes for municipal/income/council taxes, Subscriptions for memberships/streaming, Software for apps/cloud/SaaS, Insurance for insurance policies, Bank Fees for bank/ATM/card fees, Transport for transit/fuel/taxi, Travel for flights/hotels, Groceries for supermarkets). Return JSON array of { id, category, confidence }.',
               ...(useThinkingConfig
                 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                 : {}),

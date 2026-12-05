@@ -5,6 +5,9 @@ import type {
   MerchantRule,
 } from '../src/types/ledger.ts';
 import type { ParsedStatementResult } from './gemini.ts';
+import { cleanMerchantName } from '../src/utils/ledgerDefaults.ts';
+
+export { cleanMerchantName };
 
 interface TextToken {
   str: string;
@@ -453,84 +456,22 @@ function isIgnorableHeaderOrFooter(text: string): boolean {
   );
 }
 
-export function cleanMerchantName(rawDesc: string): string {
-  let s = cleanSpaces(rawDesc);
-
-  // Strip common bank transaction prefixes (Spanish & English)
-  const prefixes = [
-    /^compra\s+internet\s+(?:no\s+euro\s+)?/i,
-    /^compra\s+pa[ií]ses\s+ume\s+/i,
-    /^compra\s+(?:no\s+euro|extranjero)\s+/i,
-    /^pago\s+m[oó]vil\s+(?:en\s+)?/i,
-    /^compra\s+(?:con\s+)?tarjeta\s+(?:en\s+|n[º°o]?\s*\d+\s+)?/i,
-    /^compra\s+en\s+/i,
-    /^pago\s+con\s+tarjeta\s+(?:en\s+)?/i,
-    /^pago\s+en\s+/i,
-    /^recibo\s+(?:domiciliado\s+)?(?:de\s+)?/i,
-    /^domiciliaci[oó]n\s+(?:de\s+)?/i,
-    /^adeudo\s+(?:sepa\s+)?(?:de\s+)?/i,
-    /^transferencia\s+(?:sepa\s+)?(?:a\s+favor\s+de\s+|de\s+|a\s+)?/i,
-    /^transf\.?\s+(?:a\s+|de\s+)?/i,
-    /^bizum\s+(?:enviado\s+a\s+|recibido\s+de\s+|a\s+|de\s+)?/i,
-    /^pos\s+deb(?:it)?\s+\d*\s*/i,
-    /^card\s+purchase\s+(?:at\s+)?/i,
-    /^debit\s+card\s+(?:purchase\s+)?/i,
-    /^visa\s+(?:purchase\s+)?/i,
-    /^mastercard\s+(?:purchase\s+)?/i,
-  ];
-
-  for (const rx of prefixes) {
-    s = s.replace(rx, '');
-  }
-
-  // Strip embedded exchange rate / receipt number / mandate / value date / card suffix / concepto notes
-  s = s.replace(/\s+n[º°o.]?\s*recibo\b.*$/i, '');
-  s = s.replace(/\s+ref\.?\s*mandato\b.*$/i, '');
-  s = s.replace(/\s+value\s+date\s*:.*$/i, '');
-  s = s.replace(/\s+fecha\s+valor\s*:.*$/i, '');
-  s = s.replace(/\s+T\.?\s*CAMBIO\s*:.*$/i, '');
-  s = s.replace(/\s+IMPORTE\s+EN\s+DIVISA\b.*$/i, '');
-  s = s.replace(/\s*,\s*Concepto\s*:.*$/i, '');
-  s = s.replace(/\s*,?\s*Tarj\.?\s*:?\s*[*•x\d]+.*$/i, '');
-  s = s.replace(/\s+\*{2,}\d{4,}.*$/g, '');
-  s = s.replace(/,\s*(?:S\.?A\.?|S\.?L\.?|S\.?A\.?U\.?|Barcelona|Madrid|Valencia|Sevilla|Spain|Espa[nñ]a|ES)\b.*$/i, '');
-  s = s.replace(/,\s*[^,]+\s+ES\b.*$/i, '');
-  s = s.replace(/\s+(?:S\.?A\.?|S\.?L\.?|S\.?A\.?U\.?)\s*$/i, '');
-  s = s.replace(/\s+\d{6,}$/g, '');
-
-  // Clean common gateway/marketplace codes (e.g. WWW.AMAZON*BI2K207C4 -> Amazon)
-  if (/^(?:www\.)?amazon(?:\.[a-z.]+)?\b/i.test(s)) {
-    return 'Amazon';
-  }
-  if (/^google\s*\*\s*google\s+play\b/i.test(s)) {
-    return 'Google Play';
-  }
-  if (/^(?:www\.)?[a-z0-9-]+\.[a-z]{2,}\*[a-z0-9]+$/i.test(s)) {
-    s = s.replace(/^www\./i, '').replace(/\*[a-z0-9]+$/i, '');
-  } else {
-    s = s.replace(/\*[A-Z0-9]{5,}$/, '');
-  }
-
-  s = cleanSpaces(s);
-
-  if (!s) return cleanSpaces(rawDesc).slice(0, 60) || 'Transaction';
-  // Title-case all-caps strings
-  if (s === s.toUpperCase() && s.length > 3) {
-    s = s
-      .toLowerCase()
-      .replace(/\b\w/g, (ch) => ch.toUpperCase());
-  }
-  return s.slice(0, 80);
-}
+// cleanMerchantName imported and re-exported from ../src/utils/ledgerDefaults.ts
 
 const KEYWORD_CATEGORY_GROUPS: Array<{
   patterns: RegExp[];
   targetCandidates: string[];
 }> = [
   {
-    targetCandidates: ['Transfers & Debt Payments'],
+    targetCandidates: ['Debt Payments', 'Transfers & Debt Payments'],
     patterns: [
-      /\b(transferencia|traspaso|bizum|pago tarjeta|cuota tarjeta|liquidaci[oó]n(?: de)? tarjeta|credit card payment|card autopay|internal transfer|own account|entre cuentas|pr[eé]stamo|loan repayment|debt payment|pago deuda|financiaci[oó]n)\b/i,
+      /\b(pago tarjeta|cuota tarjeta|liquidaci[oó]n(?: de)? tarjeta|credit card payment|card autopay|payment thank you|pr[eé]stamo|loan repayment|debt payment|pago deuda|financiaci[oó]n)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Transfers', 'Transfers & Debt Payments'],
+    patterns: [
+      /\b(transferencia|traspaso|bizum|internal transfer|own account|entre cuentas)\b/i,
     ],
   },
   {
@@ -540,9 +481,15 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
     ],
   },
   {
-    targetCandidates: ['IBI & Taxes'],
+    targetCandidates: ['IBI', 'IBI & Taxes'],
     patterns: [
-      /\b(ibi|ayuntamiento|ajuntament|agencia tributaria|hacienda|impuesto|tributo|tributos|basura|irs|tax|council tax|suma gesti[oó]n)\b/i,
+      /\b(ibi|bienes inmuebles)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Taxes', 'IBI & Taxes'],
+    patterns: [
+      /\b(ayuntamiento|ajuntament|agencia tributaria|hacienda|impuesto|tributo|tributos|basura|irs|tax|council tax|suma gesti[oó]n)\b/i,
     ],
   },
   {
@@ -552,13 +499,19 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
     ],
   },
   {
-    targetCandidates: ['Insurance & Bank Fees'],
+    targetCandidates: ['Bank Fees', 'Insurance & Bank Fees'],
     patterns: [
-      /\b(dkv|sanitas|adeslas|mapfre|axa|allianz|mutua|l[ií]nea directa|zurich|caser|seguro|seguros|insurance|comisi[oó]n|mantenimiento|atm fee|overdraft|bank fee|interest charge)\b/i,
+      /\b(comisi[oó]n|mantenimiento|atm fee|overdraft|bank fee|interest charge|descubierto)\b/i,
     ],
   },
   {
-    targetCandidates: ['Breakfast & Cafes'],
+    targetCandidates: ['Insurance', 'Insurance & Bank Fees'],
+    patterns: [
+      /\b(dkv|sanitas|adeslas|mapfre|axa|allianz|mutua|l[ií]nea directa|zurich|caser|seguro|seguros|insurance)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Restaurants & Cafes', 'Dining & Takeout'],
     patterns: [
       /\b(sandwichez|starbucks|cafeter[ií]a|caf[eé]|cafe|coffee|bakery|panader[ií]a|panaderia|forn|pastisseria|granier|santagloria|vivari|turris|macxipan|la granja|granja|desayuno|brunch|croissant|costa coffee|dunkin)\b/i,
     ],
@@ -606,9 +559,15 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
     ],
   },
   {
-    targetCandidates: ['Subscriptions & Software'],
+    targetCandidates: ['Software', 'Subscriptions & Software'],
     patterns: [
-      /\b(netflix|spotify|apple\.com|google\s*play|google|amazon prime|prime video|disney|hbo|max|youtube|adobe|microsoft|openai|chatgpt|icloud|dropbox|patreon|substack|gimnasio|gym|dir|metropolitan|weon)\b/i,
+      /\b(apple\.com|google\s*play|google|adobe|microsoft|openai|chatgpt|icloud|dropbox|github|figma|notion|1password|bitwarden|software|app store|saas|vpn|antivirus)\b/i,
+    ],
+  },
+  {
+    targetCandidates: ['Subscriptions', 'Subscriptions & Software'],
+    patterns: [
+      /\b(netflix|spotify|amazon prime|prime video|disney|hbo|max|youtube|patreon|substack|gimnasio|gym|dir|metropolitan|weon|suscripci[oó]n|subscription)\b/i,
     ],
   },
   {
@@ -618,7 +577,7 @@ const KEYWORD_CATEGORY_GROUPS: Array<{
     ],
   },
   {
-    targetCandidates: ['Dining & Takeout'],
+    targetCandidates: ['Restaurants & Cafes', 'Dining & Takeout'],
     patterns: [
       /\b(restaurante|restaurant|rest\.?|glovo|ubereats|uber eats|just eat|deliveroo|mcdonald|burger|kfc|domino|telepizza|pizza|sushi|ramen|tapas|bistro|taberna|cervecer[ií]a|bar|la flauta|casa carme)\b/i,
     ],
@@ -676,18 +635,32 @@ export function categorizeTransactionDeterministic(params: {
     }
   }
 
-  // 3. Credits default toward Transfers & Debt Payments (for card repayments) or Income & Deposits
+  // 3. Credits default toward Debt Payments (for card repayments), Transfers (inter-account), or Income & Deposits
   if (params.type === 'credit') {
-    const transferName = validMap.get('transfers & debt payments');
+    const debtName =
+      validMap.get('debt payments') ??
+      validMap.get('transfers & debt payments') ??
+      validMap.get('transfers');
+    const transferName =
+      validMap.get('transfers') ??
+      validMap.get('transfers & debt payments') ??
+      validMap.get('debt payments');
+
     if (
-      transferName &&
-      (/\b(traspaso|transferencia propia|entre cuentas|credit card payment|card autopay|pago tarjeta|pago recibo|domiciliaci[oó]n recibo|payment thank you)\b/i.test(
+      debtName &&
+      (/\b(credit card payment|card autopay|pago tarjeta|pago recibo|domiciliaci[oó]n recibo|payment thank you)\b/i.test(
         haystack
       ) ||
         (params.statementAccountType === 'credit_card' &&
           /^(?:pago|pago\s+total|pago\s+mensual|recibo)\b/i.test(
             params.rawDescription.trim().toLowerCase()
           )))
+    ) {
+      return { category: debtName, confidence: 0.94 };
+    }
+    if (
+      transferName &&
+      /\b(traspaso|transferencia propia|entre cuentas)\b/i.test(haystack)
     ) {
       return { category: transferName, confidence: 0.94 };
     }

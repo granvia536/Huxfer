@@ -167,8 +167,14 @@ export function detectRecurringMerchants(
     const catKind = catMap.get(topCategory)?.kind;
     const isFixedCategory =
       topCategory === 'Housing & Utilities' ||
+      topCategory === 'Subscriptions' ||
+      topCategory === 'Software' ||
       topCategory === 'Subscriptions & Software' ||
+      topCategory === 'Insurance' ||
+      topCategory === 'Bank Fees' ||
       topCategory === 'Insurance & Bank Fees' ||
+      topCategory === 'IBI' ||
+      topCategory === 'Taxes' ||
       catKind === 'transfer';
 
     if (cv <= 0.25 || (isFixedCategory && cv <= 0.45)) {
@@ -503,6 +509,8 @@ export function buildDeterministicInsights(
   const recurring = detectRecurringMerchants(spendingTx, state.categories);
   const subscriptions = recurring.filter(
     (r) =>
+      r.category === 'Subscriptions' ||
+      r.category === 'Software' ||
       r.category === 'Subscriptions & Software' ||
       r.category === 'Telephone & Internet' ||
       r.category === 'Entertainment' ||
@@ -517,7 +525,7 @@ export function buildDeterministicInsights(
     insights.push({
       id: 'det_subscriptions_bundle',
       title: `${subscriptions.length} recurring subscriptions totaling ${state.currency} ${totalMonthly.toFixed(0)}/mo`,
-      category: 'Subscriptions & Software',
+      category: 'Subscriptions',
       opportunityType: 'recurring_subscription',
       monthlyImpact: potentialCut,
       annualImpact: round2(potentialCut * 12),
@@ -569,8 +577,8 @@ export function buildDeterministicInsights(
     }
   }
 
-  // 3. Frequent small discretionary purchases (Breakfast / Dining / Shopping)
-  for (const targetCat of ['Breakfast & Cafes', 'Dining & Takeout', 'Shopping & Retail']) {
+  // 3. Frequent small discretionary purchases (Restaurants & Cafes / Shopping)
+  for (const targetCat of ['Restaurants & Cafes', 'Shopping & Retail']) {
     const catTx = spendingTx.filter((t) => t.category === targetCat);
     if (catTx.length >= 4 * monthCount) {
       const total = catTx.reduce((s, t) => s + t.amount, 0);
@@ -608,10 +616,11 @@ export function buildDeterministicInsights(
   // 4. Bank & fee leakage
   const feeTx = spendingTx.filter(
     (t) =>
-      t.category === 'Insurance & Bank Fees' &&
-      /(fee|overdraft|atm|interest|late|service chg|monthly maint)/i.test(
-        `${t.merchant} ${t.rawDescription}`
-      )
+      t.category === 'Bank Fees' ||
+      (t.category === 'Insurance & Bank Fees' &&
+        /(fee|overdraft|atm|interest|late|service chg|monthly maint)/i.test(
+          `${t.merchant} ${t.rawDescription}`
+        ))
   );
   if (feeTx.length > 0) {
     const totalFees = feeTx.reduce((s, t) => s + t.amount, 0);
@@ -619,7 +628,7 @@ export function buildDeterministicInsights(
     insights.push({
       id: 'det_bank_fees',
       title: `Avoidable bank, ATM, or interest fees detected`,
-      category: 'Insurance & Bank Fees',
+      category: 'Bank Fees',
       opportunityType: 'bill_optimization',
       monthlyImpact: monthlyFee,
       annualImpact: round2(monthlyFee * 12),

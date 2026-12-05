@@ -1,0 +1,433 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Master Gate verifying parent user ledger document ownership
+    function hasParentLedger(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Entity validation blueprints
+    function isValidUserLedgerMeta(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'currency', 'categoriesSeedVersion', 'lastAiAuditAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'currency', 'categoriesSeedVersion', 'lastAiAuditAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.currency is string &&
+        data.currency.size() >= 1 &&
+        data.currency.size() <= 10 &&
+        data.categoriesSeedVersion is number &&
+        data.categoriesSeedVersion >= 1 &&
+        data.categoriesSeedVersion <= 100 &&
+        (data.lastAiAuditAt == null || (data.lastAiAuditAt is string && data.lastAiAuditAt.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBankAccount(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'institution', 'accountType', 'lastFour', 'color', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'institution', 'accountType', 'lastFour', 'color', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        data.institution is string &&
+        data.institution.size() >= 1 &&
+        data.institution.size() <= 80 &&
+        data.accountType is string &&
+        data.accountType in ['checking', 'credit_card', 'savings', 'other'] &&
+        data.lastFour is string &&
+        data.lastFour.size() <= 4 &&
+        data.color is string &&
+        data.color.size() >= 4 &&
+        data.color.size() <= 16 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'monthlyBudget', 'kind', 'color', 'description', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'monthlyBudget', 'kind', 'color', 'description', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        (data.monthlyBudget == null || (data.monthlyBudget is number && data.monthlyBudget >= 0 && data.monthlyBudget <= 100000000)) &&
+        data.kind is string &&
+        data.kind in ['essential', 'discretionary', 'income', 'transfer'] &&
+        data.color is string &&
+        data.color.size() >= 4 &&
+        data.color.size() <= 16 &&
+        data.description is string &&
+        data.description.size() <= 240 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBankStatement(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'accountId', 'filename', 'bankName', 'accountLabel', 'statementMonth',
+          'periodStart', 'periodEnd', 'currency', 'totalOutflow', 'totalInflow',
+          'transactionCount', 'uploadedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'accountId', 'filename', 'bankName', 'accountLabel', 'statementMonth',
+          'periodStart', 'periodEnd', 'currency', 'totalOutflow', 'totalInflow',
+          'transactionCount', 'uploadedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.accountId) &&
+        data.filename is string &&
+        data.filename.size() >= 1 &&
+        data.filename.size() <= 160 &&
+        data.bankName is string &&
+        data.bankName.size() >= 1 &&
+        data.bankName.size() <= 100 &&
+        data.accountLabel is string &&
+        data.accountLabel.size() >= 1 &&
+        data.accountLabel.size() <= 100 &&
+        data.statementMonth is string &&
+        data.statementMonth.size() >= 4 &&
+        data.statementMonth.size() <= 20 &&
+        data.periodStart is string &&
+        data.periodStart.size() <= 20 &&
+        data.periodEnd is string &&
+        data.periodEnd.size() <= 20 &&
+        data.currency is string &&
+        data.currency.size() >= 1 &&
+        data.currency.size() <= 10 &&
+        data.totalOutflow is number &&
+        data.totalOutflow >= 0 &&
+        data.totalInflow is number &&
+        data.totalInflow >= 0 &&
+        data.transactionCount is number &&
+        data.transactionCount >= 0 &&
+        data.uploadedAt is string &&
+        data.uploadedAt.size() >= 1 &&
+        data.uploadedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'statementId', 'accountId', 'statementMonth', 'date', 'merchant',
+          'rawDescription', 'amount', 'type', 'category', 'confidence',
+          'classificationSource', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'statementId', 'accountId', 'statementMonth', 'date', 'merchant',
+          'rawDescription', 'amount', 'type', 'category', 'confidence',
+          'classificationSource', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.statementId) &&
+        isValidId(data.accountId) &&
+        data.statementMonth is string &&
+        data.statementMonth.size() >= 4 &&
+        data.statementMonth.size() <= 20 &&
+        data.date is string &&
+        data.date.size() >= 4 &&
+        data.date.size() <= 20 &&
+        data.merchant is string &&
+        data.merchant.size() >= 1 &&
+        data.merchant.size() <= 160 &&
+        data.rawDescription is string &&
+        data.rawDescription.size() <= 500 &&
+        data.amount is number &&
+        data.amount >= 0 &&
+        data.type is string &&
+        data.type in ['debit', 'credit'] &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 80 &&
+        data.confidence is number &&
+        data.confidence >= 0 &&
+        data.confidence <= 1 &&
+        data.classificationSource is string &&
+        data.classificationSource in ['ml_model', 'learned_rule', 'user_override'] &&
+        data.notes is string &&
+        data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMerchantRule(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'pattern', 'category', 'hitCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'pattern', 'category', 'hitCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.pattern is string &&
+        data.pattern.size() >= 2 &&
+        data.pattern.size() <= 100 &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 80 &&
+        data.hitCount is number &&
+        data.hitCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsInsight(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'category', 'opportunityType', 'monthlyImpact',
+          'annualImpact', 'evidence', 'recommendation', 'merchants', 'status',
+          'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'category', 'opportunityType', 'monthlyImpact',
+          'annualImpact', 'evidence', 'recommendation', 'merchants', 'status',
+          'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 180 &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 80 &&
+        data.opportunityType is string &&
+        data.opportunityType in [
+          'recurring_subscription',
+          'category_creep',
+          'frequent_discretionary',
+          'bill_optimization',
+          'duplicate_charge'
+        ] &&
+        data.monthlyImpact is number &&
+        data.annualImpact is number &&
+        data.evidence is string &&
+        data.evidence.size() <= 600 &&
+        data.recommendation is string &&
+        data.recommendation.size() <= 600 &&
+        data.merchants is list &&
+        data.merchants.size() <= 10 &&
+        (data.merchants.size() == 0 || (data.merchants[0] is string && data.merchants[0].size() <= 160)) &&
+        data.status is string &&
+        data.status in ['open', 'saved', 'dismissed'] &&
+        data.source is string &&
+        data.source in ['deterministic', 'ai_audit'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidUserLedgerMeta(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidUserLedgerMeta(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoriesSeedVersion', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastAiAuditAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'categoriesSeedVersion', 'lastAiAuditAt', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /accounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(accountId) &&
+          isValidBankAccount(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(accountId) &&
+          isValidBankAccount(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'accountType', 'lastFour', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['color', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(accountId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(categoryId) &&
+          isValidCategory(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(categoryId) &&
+          isValidCategory(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudget', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'monthlyBudget', 'description', 'color', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(categoryId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+
+      match /statements/{statementId} {
+        allow get: if isOwner(userId) && isValidId(statementId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(statementId) &&
+          isValidBankStatement(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(statementId) &&
+          isValidBankStatement(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'statementMonth', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalOutflow', 'totalInflow', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalOutflow', 'totalInflow', 'transactionCount', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'statementMonth', 'totalOutflow', 'totalInflow', 'transactionCount', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(statementId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(transactionId) &&
+          isValidTransaction(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(transactionId) &&
+          isValidTransaction(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'confidence', 'classificationSource', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'confidence', 'classificationSource', 'notes', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountId', 'statementMonth', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(transactionId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+
+      match /merchantRules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidMerchantRule(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidMerchantRule(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['pattern', 'category', 'hitCount', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pattern', 'category', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+
+      match /aiInsights/{insightId} {
+        allow get: if isOwner(userId) && isValidId(insightId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(insightId) &&
+          isValidSavingsInsight(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(insightId) &&
+          isValidSavingsInsight(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasParentLedger(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(insightId) && existing().ownerId == request.auth.uid && hasParentLedger(userId);
+      }
+    }
+  }
+}
