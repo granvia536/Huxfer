@@ -14,7 +14,7 @@ on:
       - 'public/**'
       - 'package.json'
       - 'capacitor.config.ts'
-      - 'scripts/prepare-android.mjs'
+      - 'scripts/**'
       - '.github/workflows/build-android.yml'
 
 permissions:
@@ -38,13 +38,20 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 36 and accept licenses
+      - name: Configure Android SDK 36
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "$SDK_ROOT/platforms/android-36" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+              (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+            fi
+          else
+            echo "::warning::sdkmanager not found under $SDK_ROOT; relying on preinstalled SDK."
+          fi
 
       - name: Resolve Huxfer server URL
         env:
@@ -74,56 +81,7 @@ jobs:
       - name: Add Firebase Android configuration
         env:
           FIREBASE_ANDROID_JSON_BASE64: ${{ secrets.FIREBASE_ANDROID_JSON_BASE64 }}
-        run: |
-          node << 'EOF'
-          const fs = require('node:fs');
-          let raw = (process.env.FIREBASE_ANDROID_JSON_BASE64 || '').replace(/^\uFEFF/, '').trim();
-          if (!raw) {
-            console.log('::warning::FIREBASE_ANDROID_JSON_BASE64 is not set. The APK will build, but native Google sign-in will not work until Firebase Android is registered and this secret is added.');
-            process.exit(0);
-          }
-
-          if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-            raw = raw.slice(1, -1).trim();
-          }
-
-          let jsonText = null;
-          if (raw.startsWith('{')) {
-            jsonText = raw;
-          } else {
-            const cleanedB64 = raw
-              .replace(/^data:[^,]+;base64,/i, '')
-              .replace(/\s+/g, '')
-              .replace(/-/g, '+')
-              .replace(/_/g, '/');
-            const paddedB64 = cleanedB64.padEnd(Math.ceil(cleanedB64.length / 4) * 4, '=');
-            const decoded = Buffer.from(paddedB64, 'base64').toString('utf8').replace(/^\uFEFF/, '').trim();
-            if (decoded.startsWith('{')) {
-              jsonText = decoded;
-            }
-          }
-
-          if (!jsonText) {
-            console.error('::error::FIREBASE_ANDROID_JSON_BASE64 could not be decoded into JSON. Paste either the raw google-services.json text or a valid base64-encoded version of google-services.json into the FIREBASE_ANDROID_JSON_BASE64 secret.');
-            process.exit(1);
-          }
-
-          let parsed;
-          try {
-            parsed = JSON.parse(jsonText);
-          } catch (err) {
-            console.error(`::error::FIREBASE_ANDROID_JSON_BASE64 decoded text is not valid JSON (${err.message}).`);
-            process.exit(1);
-          }
-
-          if (!parsed || typeof parsed !== 'object' || !parsed.project_info || !Array.isArray(parsed.client)) {
-            console.error('::error::Decoded JSON does not look like a Firebase google-services.json file (missing project_info or client).');
-            process.exit(1);
-          }
-
-          fs.writeFileSync('android/app/google-services.json', JSON.stringify(parsed, null, 2));
-          console.log('Wrote android/app/google-services.json successfully.');
-          EOF
+        run: node scripts/decode-firebase-android.mjs
 
       - name: Configure Huxfer Android app
         run: node scripts/prepare-android.mjs
