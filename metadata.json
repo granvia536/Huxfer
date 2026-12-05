@@ -1,6 +1,8 @@
 {
-  "name": "ClearLedger",
-  "description": "Multi-account PDF bank statement categorizer, 12-month spending forecaster, and savings opportunity analyzer.",
+  "name": "Huxfer",
+  "description": "Huxfer — personal finance, bank statement categorization and spending forecasts.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
