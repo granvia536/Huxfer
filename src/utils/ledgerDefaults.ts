@@ -4,7 +4,7 @@ import type {
   LedgerState,
 } from '../types/ledger.ts';
 
-export const LATEST_CATEGORIES_SEED_VERSION = 5;
+export const LATEST_CATEGORIES_SEED_VERSION = 6;
 
 export const DEFAULT_ACCOUNTS: BankAccount[] = [
   {
@@ -210,6 +210,14 @@ export const DEFAULT_CATEGORIES: CategoryDefinition[] = [
     color: '#16A34A',
     description:
       'Payroll direct deposits, refunds, interest earned, reimbursements',
+  },
+  {
+    id: 'cat_gym',
+    name: 'Gym',
+    monthlyBudget: null,
+    kind: 'discretionary',
+    color: '#0F766E',
+    description: 'Gym memberships, fitness clubs, sports facilities, classes, personal training',
   },
   {
     id: 'cat_other',
