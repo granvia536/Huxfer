@@ -56,9 +56,6 @@ jobs:
       - name: Generate Android project
         run: npx cap add android
 
-      - name: Configure Huxfer Android app
-        run: node scripts/prepare-android.mjs
-
       - name: Add Firebase Android configuration
         env:
           FIREBASE_ANDROID_JSON_BASE64: ${{ secrets.FIREBASE_ANDROID_JSON_BASE64 }}
@@ -68,6 +65,9 @@ jobs:
           else
             echo "::warning::FIREBASE_ANDROID_JSON_BASE64 is not set. The APK can build, but native Google sign-in will not work until Firebase Android is registered and this secret is added."
           fi
+
+      - name: Configure Huxfer Android app
+        run: node scripts/prepare-android.mjs
 
       - name: Sync Capacitor plugins
         env:
