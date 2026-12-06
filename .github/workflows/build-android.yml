@@ -89,16 +89,34 @@ jobs:
       - name: Sync Capacitor plugins
         run: npx cap sync android
 
+      - name: Restore persistent Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: huxfer-debug-keystore-v1
+
+      - name: Generate and print debug signing certificate fingerprints
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -noprompt -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "Debug signing certificate fingerprints:"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" \
+            -alias androiddebugkey -storepass android -keypass android \
+            | grep -E 'SHA1:|SHA-256:'
+
       - name: Build debug APK
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon --stacktrace
-
-      - name: Print debug signing certificate SHA-1
-        if: always()
-        run: |
-          if [ -f "$HOME/.android/debug.keystore" ]; then
-            keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -E 'SHA1:|SHA-256:'
-          fi
 
       - name: Upload Huxfer APK
         uses: actions/upload-artifact@v4
