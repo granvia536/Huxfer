@@ -6,42 +6,6 @@ if (!fs.existsSync(androidDir)) {
   throw new Error('Android project was not generated. Run npx cap add android first.');
 }
 
-const variablesPath = path.join(androidDir, 'variables.gradle');
-if (fs.existsSync(variablesPath)) {
-  let variables = fs.readFileSync(variablesPath, 'utf8');
-  if (!variables.includes('rgcfaIncludeGoogle')) {
-    variables = variables.replace(
-      /ext\s*\{/,
-      "ext {\n    rgcfaIncludeGoogle = true\n    androidxCredentialsVersion = '1.3.0'\n    androidxCredentialsPlayServicesAuthVersion = '1.3.0'"
-    );
-    fs.writeFileSync(variablesPath, variables);
-  }
-}
-
-const rootGradlePath = path.join(androidDir, 'build.gradle');
-if (fs.existsSync(rootGradlePath)) {
-  let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
-  if (!rootGradle.includes('com.google.gms:google-services')) {
-    rootGradle = rootGradle.replace(
-      /dependencies\s*\{/,
-      "dependencies {\n        classpath 'com.google.gms:google-services:4.4.4'"
-    );
-    fs.writeFileSync(rootGradlePath, rootGradle);
-  }
-}
-
-const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
-if (fs.existsSync(appGradlePath)) {
-  let appGradle = fs.readFileSync(appGradlePath, 'utf8');
-  if (
-    fs.existsSync(path.join(androidDir, 'app', 'google-services.json')) &&
-    !appGradle.includes("com.google.gms.google-services")
-  ) {
-    appGradle += "\n\n// Firebase Android configuration for native Google sign-in.\napply plugin: 'com.google.gms.google-services'\n";
-    fs.writeFileSync(appGradlePath, appGradle);
-  }
-}
-
 const res = path.join(androidDir, 'app', 'src', 'main', 'res');
 const write = (relative, content) => {
   const target = path.join(res, relative);
@@ -86,4 +50,4 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, strings);
 }
 
-console.log('Huxfer Android resources and Google sign-in Gradle settings prepared.');
+console.log('Huxfer Android launcher icons and app name prepared.');

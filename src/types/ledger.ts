@@ -52,6 +52,8 @@ export interface Transaction {
   confidence: number;
   classificationSource: ClassificationSource;
   notes?: string;
+  splitGroupId?: string;
+  splitTotalAmount?: number;
 }
 
 export interface MerchantRule {

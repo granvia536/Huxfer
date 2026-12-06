@@ -15,18 +15,10 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = error.message || 'An unexpected error occurred.';
-    try {
-      const parsed = JSON.parse(readable) as { error?: string; path?: string };
-      if (parsed && typeof parsed.error === 'string') {
-        readable = parsed.path
-          ? `${parsed.error} (path: ${parsed.path})`
-          : parsed.error;
-      }
-    } catch {
-      // Keep original message when not JSON
-    }
-    return { hasError: true, errorMessage: readable };
+    return {
+      hasError: true,
+      errorMessage: error.message || 'An unexpected error occurred.',
+    };
   }
 
   override componentDidCatch(error: Error, info: React.ErrorInfo) {

@@ -1307,6 +1307,39 @@ async function startServer() {
     res.json(buildLedgerResponse(state, targetMonth, includeTransfers, accountId));
   });
 
+  // Restore a full ledger backup JSON onto the server ledger store
+  app.post('/api/ledger/restore', (req, res) => {
+    const incomingState = req.body?.state as Partial<LedgerState> | undefined;
+    if (
+      !incomingState ||
+      !Array.isArray(incomingState.accounts) ||
+      !Array.isArray(incomingState.categories) ||
+      !Array.isArray(incomingState.transactions)
+    ) {
+      res.status(400).json({ error: 'Invalid backup payload.' });
+      return;
+    }
+    const current = readLedgerState();
+    const restored: LedgerState = {
+      currency: typeof incomingState.currency === 'string' && incomingState.currency ? incomingState.currency : current.currency,
+      categoriesSeedVersion: current.categoriesSeedVersion,
+      accounts: incomingState.accounts,
+      categories: incomingState.categories,
+      statements: Array.isArray(incomingState.statements) ? incomingState.statements : [],
+      transactions: incomingState.transactions,
+      merchantRules: Array.isArray(incomingState.merchantRules) ? incomingState.merchantRules : [],
+      aiInsights: Array.isArray(incomingState.aiInsights) ? incomingState.aiInsights : [],
+      lastAiAuditAt: typeof incomingState.lastAiAuditAt === 'string' ? incomingState.lastAiAuditAt : null,
+    };
+    recomputeStatementTotals(restored);
+    writeLedgerState(restored);
+    const { targetMonth, includeTransfers, accountId } = parseQueryParams(
+      req,
+      restored
+    );
+    res.json(buildLedgerResponse(restored, targetMonth, includeTransfers, accountId));
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });

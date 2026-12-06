@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Plus, Search, Trash2 } from 'lucide-react';
+import { Download, Plus, Search, Split, Trash2 } from 'lucide-react';
 import type {
   BankAccount,
   CategoryDefinition,
@@ -29,6 +29,7 @@ interface TransactionsLedgerViewProps {
     applyToMatching: boolean,
     removeRule?: boolean
   ) => Promise<void>;
+  onSplitTransaction: (tx: Transaction) => void;
   onAddCategory: (cat: {
     name: string;
     kind: CategoryKind;
@@ -57,6 +58,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
   selectedAccountId,
   onSelectAccountId,
   onUpdateTransactionCategory,
+  onSplitTransaction,
   onAddCategory,
   onUpdateCategoryBudget,
   onAddRule,
@@ -417,7 +419,8 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                     <th className="py-2.5 pr-4">Merchant &amp; Description</th>
                     <th className="py-2.5 pr-4">Category</th>
                     <th className="py-2.5 pr-4 text-right">Confidence</th>
-                    <th className="py-2.5 text-right">Amount</th>
+                    <th className="py-2.5 pr-3 text-right">Amount</th>
+                    <th className="py-2.5 text-right">Split</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -433,9 +436,21 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                           {accName}
                         </td>
                         <td className="py-2 pr-4 max-w-[320px]">
-                          <div className="font-medium text-slate-900 truncate">
-                            {tx.merchant}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-slate-900 truncate">
+                              {tx.merchant}
+                            </span>
+                            {tx.splitGroupId && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
+                                Split
+                              </span>
+                            )}
                           </div>
+                          {tx.notes && (
+                            <div className="text-xs text-teal-700 truncate">
+                              {tx.notes}
+                            </div>
+                          )}
                           {tx.rawDescription &&
                             tx.rawDescription !== tx.merchant && (
                               <div className="text-xs text-slate-400 truncate font-mono">
@@ -478,7 +493,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                           </span>
                         </td>
                         <td
-                          className={`py-2 text-right font-mono font-medium whitespace-nowrap tabular-nums ${
+                          className={`py-2 pr-3 text-right font-mono font-medium whitespace-nowrap tabular-nums ${
                             categoryKindMap.get(tx.category) === 'transfer'
                               ? 'text-slate-500'
                               : tx.type === 'credit'
@@ -493,6 +508,17 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                               Noted (excluded)
                             </span>
                           )}
+                        </td>
+                        <td className="py-2 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onSplitTransaction(tx)}
+                            title={tx.splitGroupId ? 'Edit split parts' : 'Split by price and category'}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-teal-800 hover:bg-teal-50 border border-slate-200 hover:border-teal-200 rounded transition-colors"
+                          >
+                            <Split className="w-3 h-3" />
+                            <span>{tx.splitGroupId ? 'Edit split' : 'Split'}</span>
+                          </button>
                         </td>
                       </tr>
                     );

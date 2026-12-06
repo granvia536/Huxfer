@@ -13,12 +13,6 @@ const config: CapacitorConfig = {
         androidScheme: 'https',
       }
     : undefined,
-  plugins: {
-    FirebaseAuthentication: {
-      providers: ['google.com'],
-      skipNativeAuth: false,
-    },
-  },
 };
 
 export default config;

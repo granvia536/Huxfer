@@ -75,11 +75,36 @@ export function filterOutExistingTransactions<
   // Group existing transactions by (date, type, amountCents) and allow each existing item
   // to consume at most ONE matching incoming transaction (multiset semantics so genuine
   // same-day duplicate charges inside one PDF remain intact unless previously imported).
+  // Also reconstruct split groups (splitGroupId) back to their original total amount so
+  // re-uploading an overlapping statement does not re-import an unsplit duplicate.
   const poolByBucket = new Map<string, Array<{ tx: Transaction; consumed: boolean }>>();
+  const splitGroups = new Map<string, Transaction[]>();
+
   for (const ex of existingForAccount) {
+    if (ex.splitGroupId) {
+      const grp = splitGroups.get(ex.splitGroupId) ?? [];
+      grp.push(ex);
+      splitGroups.set(ex.splitGroupId, grp);
+      continue;
+    }
     const key = `${ex.date}|${ex.type}|${Math.round(ex.amount * 100)}`;
     const list = poolByBucket.get(key) ?? [];
     list.push({ tx: ex, consumed: false });
+    poolByBucket.set(key, list);
+  }
+
+  for (const grp of splitGroups.values()) {
+    const rep = grp[0];
+    const totalAmount =
+      typeof rep.splitTotalAmount === 'number' && rep.splitTotalAmount > 0
+        ? rep.splitTotalAmount
+        : grp.reduce((s, item) => s + item.amount, 0);
+    const key = `${rep.date}|${rep.type}|${Math.round(totalAmount * 100)}`;
+    const list = poolByBucket.get(key) ?? [];
+    list.push({
+      tx: { ...rep, amount: Math.round(totalAmount * 100) / 100 },
+      consumed: false,
+    });
     poolByBucket.set(key, list);
   }
 

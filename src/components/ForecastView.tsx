@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Split } from 'lucide-react';
 import type {
   BankAccount,
   CategoryDefinition,
@@ -32,6 +32,7 @@ interface ForecastViewProps {
     applyToMatching: boolean,
     removeRule?: boolean
   ) => Promise<void>;
+  onSplitTransaction: (tx: Transaction) => void;
   onAddCategory: (cat: {
     name: string;
     kind: CategoryKind;
@@ -56,6 +57,7 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
   onChangeAccountId,
   onToggleTransfers,
   onUpdateTransactionCategory,
+  onSplitTransaction,
   onAddCategory,
   onOpenMonthlyExpenses,
   onGoToUpload,
@@ -495,9 +497,21 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
             <div key={tx.id} className="p-3 space-y-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-slate-900 break-words">
-                    {tx.merchant}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-medium text-slate-900 break-words">
+                      {tx.merchant}
+                    </span>
+                    {tx.splitGroupId && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded">
+                        Split
+                      </span>
+                    )}
                   </div>
+                  {tx.notes && (
+                    <div className="text-[11px] text-teal-700 truncate">
+                      {tx.notes}
+                    </div>
+                  )}
                   {tx.rawDescription && tx.rawDescription !== tx.merchant && (
                     <div className="text-[11px] font-mono text-slate-400 truncate">
                       {tx.rawDescription}
@@ -512,8 +526,15 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-start justify-between gap-2 pt-1">
-                <span className="text-[11px] text-slate-500 pt-1.5">Category</span>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onSplitTransaction(tx)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-800 border border-slate-200 hover:border-teal-200 rounded-md whitespace-nowrap shrink-0"
+                >
+                  <Split className="w-3 h-3" />
+                  <span>{tx.splitGroupId ? 'Edit split' : 'Split'}</span>
+                </button>
                 {renderCategorySelect(tx, true)}
               </div>
             </div>
@@ -530,7 +551,8 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                 <th className="py-2 pr-4">Month</th>
                 <th className="py-2 pr-4">Account</th>
                 <th className="py-2 pr-4">Edit Category</th>
-                <th className="py-2 text-right">Amount</th>
+                <th className="py-2 pr-3 text-right">Amount</th>
+                <th className="py-2 text-right">Split</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -540,9 +562,21 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                     {tx.date}
                   </td>
                   <td className="py-2 pr-4 max-w-[320px]">
-                    <div className="font-medium text-slate-900 truncate">
-                      {tx.merchant}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-medium text-slate-900 truncate">
+                        {tx.merchant}
+                      </span>
+                      {tx.splitGroupId && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
+                          Split
+                        </span>
+                      )}
                     </div>
+                    {tx.notes && (
+                      <div className="text-[11px] text-teal-700 truncate">
+                        {tx.notes}
+                      </div>
+                    )}
                     {tx.rawDescription && tx.rawDescription !== tx.merchant && (
                       <div className="text-[11px] font-mono text-slate-400 truncate">
                         {tx.rawDescription}
@@ -556,8 +590,18 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                     {accountMap.get(tx.accountId) || 'Account'}
                   </td>
                   <td className="py-2 pr-4">{renderCategorySelect(tx, false)}</td>
-                  <td className="py-2 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
+                  <td className="py-2 pr-3 text-right font-mono font-medium text-slate-900 whitespace-nowrap tabular-nums">
                     {formatCurrency(tx.amount, forecast.currency)}
+                  </td>
+                  <td className="py-2 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => onSplitTransaction(tx)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-teal-800 hover:bg-teal-50 border border-slate-200 hover:border-teal-200 bg-white rounded transition-colors"
+                    >
+                      <Split className="w-3 h-3" />
+                      <span>{tx.splitGroupId ? 'Edit split' : 'Split'}</span>
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -1316,9 +1360,21 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                         <div key={tx.id} className="p-3 space-y-2">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
-                              <div className="text-sm font-medium text-slate-900 break-words">
-                                {tx.merchant}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-medium text-slate-900 break-words">
+                                  {tx.merchant}
+                                </span>
+                                {tx.splitGroupId && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded">
+                                    Split
+                                  </span>
+                                )}
                               </div>
+                              {tx.notes && (
+                                <div className="text-[11px] text-teal-700 truncate">
+                                  {tx.notes}
+                                </div>
+                              )}
                               {tx.rawDescription && tx.rawDescription !== tx.merchant && (
                                 <div className="text-[11px] font-mono text-slate-400 truncate">
                                   {tx.rawDescription}
@@ -1333,8 +1389,15 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                               {formatCurrency(tx.amount, forecast.currency)}
                             </div>
                           </div>
-                          <div className="flex items-start justify-between gap-2 pt-1">
-                            <span className="text-[11px] text-slate-500 pt-1.5">Category</span>
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => onSplitTransaction(tx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-800 border border-slate-200 hover:border-teal-200 rounded-md whitespace-nowrap shrink-0"
+                            >
+                              <Split className="w-3 h-3" />
+                              <span>{tx.splitGroupId ? 'Edit split' : 'Split'}</span>
+                            </button>
                             {renderCategorySelect(tx, true)}
                           </div>
                         </div>
@@ -1350,7 +1413,8 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                             <th className="py-2 pr-4">Month</th>
                             <th className="py-2 pr-4">Account</th>
                             <th className="py-2 pr-4">Edit Category</th>
-                            <th className="py-2 text-right">Noted Amount</th>
+                            <th className="py-2 pr-3 text-right">Noted Amount</th>
+                            <th className="py-2 text-right">Split</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-xs">
@@ -1360,9 +1424,21 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                                 {tx.date}
                               </td>
                               <td className="py-2 pr-4 max-w-[320px]">
-                                <div className="font-medium text-slate-900 truncate">
-                                  {tx.merchant}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-medium text-slate-900 truncate">
+                                    {tx.merchant}
+                                  </span>
+                                  {tx.splitGroupId && (
+                                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded shrink-0">
+                                      Split
+                                    </span>
+                                  )}
                                 </div>
+                                {tx.notes && (
+                                  <div className="text-[11px] text-teal-700 truncate">
+                                    {tx.notes}
+                                  </div>
+                                )}
                                 {tx.rawDescription && tx.rawDescription !== tx.merchant && (
                                   <div className="text-[11px] font-mono text-slate-400 truncate">
                                     {tx.rawDescription}
@@ -1376,9 +1452,19 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                                 {accountMap.get(tx.accountId) || 'Account'}
                               </td>
                               <td className="py-2 pr-4">{renderCategorySelect(tx, false)}</td>
-                              <td className="py-2 text-right font-mono font-medium text-slate-600 whitespace-nowrap tabular-nums">
+                              <td className="py-2 pr-3 text-right font-mono font-medium text-slate-600 whitespace-nowrap tabular-nums">
                                 {tx.type === 'credit' ? '+' : ''}
                                 {formatCurrency(tx.amount, forecast.currency)}
+                              </td>
+                              <td className="py-2 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onSplitTransaction(tx)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-teal-800 hover:bg-teal-50 border border-slate-200 hover:border-teal-200 bg-white rounded transition-colors"
+                                >
+                                  <Split className="w-3 h-3" />
+                                  <span>{tx.splitGroupId ? 'Edit split' : 'Split'}</span>
+                                </button>
                               </td>
                             </tr>
                           ))}

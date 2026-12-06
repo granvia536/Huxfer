@@ -1,25 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
-  Cloud,
+  Download,
   FileSpreadsheet,
+  HardDrive,
   LayoutDashboard,
   ListTree,
-  LogIn,
-  LogOut,
   Menu,
   PiggyBank,
   RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
-import { onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, GoogleAuthProvider, type User } from 'firebase/auth';
-import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import type {
   AccountType,
   BankAccount,
-  BankStatement,
   CategoryDefinition,
   CategoryKind,
   LedgerResponse,
@@ -28,28 +23,26 @@ import type {
   SavingsInsight,
   Transaction,
 } from './types/ledger';
-import { auth, googleProvider } from './firebase';
-import {
-  createAccountInFirestore,
-  createCategoryInFirestore,
-  deleteRuleFromFirestore,
-  deleteStatementFromFirestore,
-  loadOrSeedUserLedger,
-  persistTransactionAndRuleChangesInFirestore,
-  reassignStatementInFirestore,
-  replaceAiInsightsInFirestore,
-  resetLedgerInFirestore,
-  saveUploadedStatementsToFirestore,
-  updateAccountInFirestore,
-  updateCategoryBudgetInFirestore,
-  updateInsightStatusInFirestore,
-} from './services/firebaseLedger';
 import {
   buildDeterministicInsights,
   buildForecastReport,
   normalizeMerchantKey,
 } from '../server/analytics';
 import { cleanMerchantName, recomputeStatementTotals } from './utils/ledgerDefaults';
+import {
+  type BackupPreferences,
+  downloadBackupFile,
+  getBackupPreferences,
+  getCurrentYearMonth,
+  hasUserLedgerData,
+  loadLocalLedgerState,
+  normalizeLedgerState,
+  parseBackupFileText,
+  saveBackupPreferences,
+  saveLocalLedgerState,
+} from './services/localLedger';
+import { BackupModal, LocalBackupPanel } from './components/LocalBackupPanel';
+import { SplitTransactionModal } from './components/SplitTransactionModal';
 import { UploadStatementsPanel } from './components/UploadStatementsPanel';
 import { AccountsCoverageSection } from './components/AccountsCoverageSection';
 import { MonthlyExpensesView } from './components/MonthlyExpensesView';
@@ -59,6 +52,12 @@ import { SavingsInsightsView } from './components/SavingsInsightsView';
 import { formatWholeCurrency } from './utils/format';
 
 type NavTab = 'overview' | 'expenses' | 'forecast' | 'ledger' | 'insights';
+
+interface BackupNotice {
+  message: string;
+  isError?: boolean;
+  canRedownload?: boolean;
+}
 
 export default function App() {
   const defaultNextMonth = ((new Date().getMonth() + 1) % 12) + 1;
@@ -71,16 +70,17 @@ export default function App() {
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
   const [includeTransfers, setIncludeTransfers] = useState<boolean>(false);
 
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
-
-  const [cloudState, setCloudState] = useState<LedgerState | null>(null);
-  const [localData, setLocalData] = useState<LedgerResponse | null>(null);
+  const [ledgerState, setLedgerState] = useState<LedgerState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [backupPrefs, setBackupPrefs] = useState<BackupPreferences>(() =>
+    getBackupPreferences()
+  );
+  const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
+  const [backupNotice, setBackupNotice] = useState<BackupNotice | null>(null);
+  const [splitTargetTx, setSplitTargetTx] = useState<Transaction | null>(null);
+  const autoBackupCheckedRef = useRef<boolean>(false);
 
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
@@ -159,135 +159,133 @@ export default function App() {
     [targetMonth, selectedAccountId, includeTransfers]
   );
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-    });
-    return unsubscribe;
+  const commitLedgerState = useCallback(async (nextState: LedgerState) => {
+    setLedgerState(nextState);
+    await saveLocalLedgerState(nextState);
   }, []);
 
-  const firebaseUid = firebaseUser?.uid ?? null;
-
-  const fetchLedger = useCallback(
-    async (month = targetMonth, accId = selectedAccountId, transfers = includeTransfers) => {
-      if (!authReady) return;
-      setLoading(true);
-      setLoadError(null);
+  const fetchLedger = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      let serverSeed: LedgerState | null = null;
       try {
-        if (firebaseUid) {
-          let localSeed: LedgerState | null = null;
-          try {
-            const localRes = await fetch(`/api/ledger${querySuffix(month, accId, transfers)}`);
-            if (localRes.ok) {
-              const localJson = (await localRes.json()) as LedgerResponse;
-              localSeed = localJson.state;
-            }
-          } catch {
-            localSeed = null;
-          }
-          const { state: fsState, importedLocalCount } = await loadOrSeedUserLedger(
-            firebaseUid,
-            localSeed
-          );
-          setCloudState(fsState);
-          if (importedLocalCount > 0) {
-            setCloudNotice(
-              `Imported ${importedLocalCount} existing ${importedLocalCount === 1 ? 'transaction' : 'transactions'} into your Firebase database.`
-            );
-          }
-        } else {
-          setCloudState(null);
-          const res = await fetch(`/api/ledger${querySuffix(month, accId, transfers)}`);
-          const json = await safeReadJson<LedgerResponse>(res);
-          setLocalData(json);
+        const res = await fetch('/api/ledger');
+        if (res.ok) {
+          const json = (await res.json()) as LedgerResponse;
+          serverSeed = json.state;
         }
-      } catch (err) {
-        setLoadError(formatClientError(err, 'Unable to load ledger.'));
-      } finally {
-        setLoading(false);
+      } catch {
+        serverSeed = null;
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authReady, firebaseUid]
-  );
+      const loaded = await loadLocalLedgerState(serverSeed);
+      setLedgerState(loaded);
+    } catch (err) {
+      setLoadError(formatClientError(err, 'Unable to load local ledger.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void fetchLedger();
   }, [fetchLedger]);
 
-  useEffect(() => {
-    if (!authReady || firebaseUid) return;
-    void (async () => {
-      try {
-        const res = await fetch(`/api/ledger${querySuffix(targetMonth, selectedAccountId, includeTransfers)}`);
-        const json = await safeReadJson<LedgerResponse>(res);
-        setLocalData(json);
-      } catch (err) {
-        setLoadError(formatClientError(err, 'Unable to load ledger.'));
+  // Trigger automatic monthly backup download once per calendar month if enabled & data exists
+  const maybeRunMonthlyAutoBackup = useCallback(
+    (currentState: LedgerState, currentPrefs: BackupPreferences) => {
+      const currentYm = getCurrentYearMonth();
+      if (
+        !currentPrefs.autoMonthlyEnabled ||
+        !hasUserLedgerData(currentState) ||
+        currentPrefs.lastAutoBackupMonth === currentYm
+      ) {
+        return;
       }
-    })();
-  }, [authReady, firebaseUid, targetMonth, selectedAccountId, includeTransfers, querySuffix]);
+      try {
+        const { filename, prefs } = downloadBackupFile(
+          currentState,
+          `huxfer-monthly-backup-${currentYm}.json`
+        );
+        setBackupPrefs(prefs);
+        setBackupNotice({
+          message: `Monthly backup saved (${filename}). Keep this file if you upgrade to a new phone.`,
+          canRedownload: true,
+        });
+      } catch {
+        // Ignore silent auto-download failure; user can still save manually
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!loading && ledgerState && !autoBackupCheckedRef.current) {
+      autoBackupCheckedRef.current = true;
+      maybeRunMonthlyAutoBackup(ledgerState, backupPrefs);
+    }
+  }, [loading, ledgerState, backupPrefs, maybeRunMonthlyAutoBackup]);
 
   const data: LedgerResponse | null = useMemo(() => {
-    if (firebaseUser && cloudState) {
-      return {
-        state: cloudState,
-        forecast: buildForecastReport(
-          cloudState,
-          targetMonth,
-          includeTransfers,
-          selectedAccountId
-        ),
-        deterministicInsights: buildDeterministicInsights(
-          cloudState,
-          includeTransfers,
-          selectedAccountId
-        ),
-      };
-    }
-    return localData;
-  }, [firebaseUser, cloudState, localData, targetMonth, includeTransfers, selectedAccountId]);
+    if (!ledgerState) return null;
+    return {
+      state: ledgerState,
+      forecast: buildForecastReport(
+        ledgerState,
+        targetMonth,
+        includeTransfers,
+        selectedAccountId
+      ),
+      deterministicInsights: buildDeterministicInsights(
+        ledgerState,
+        includeTransfers,
+        selectedAccountId
+      ),
+    };
+  }, [ledgerState, targetMonth, includeTransfers, selectedAccountId]);
 
-  const handleGoogleSignIn = async () => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    try {
-      if (Capacitor.isNativePlatform()) {
-        const nativeResult = await FirebaseAuthentication.signInWithGoogle({
-          skipNativeAuth: true,
-        });
-        const credential = GoogleAuthProvider.credential(
-          nativeResult.credential?.idToken
-        );
-        await signInWithCredential(auth, credential);
-      } else {
-        await signInWithPopup(auth, googleProvider);
-      }
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError(null);
-      } else {
-        setAuthError(
-          formatClientError(
-            err,
-            'Google sign-in could not complete. Please allow popups and try again.'
-          )
-        );
-      }
-    } finally {
-      setIsSigningIn(false);
+  const handleToggleAutoMonthly = (enabled: boolean) => {
+    const nextPrefs = saveBackupPreferences({
+      ...backupPrefs,
+      autoMonthlyEnabled: enabled,
+    });
+    setBackupPrefs(nextPrefs);
+    if (enabled && ledgerState && hasUserLedgerData(ledgerState)) {
+      maybeRunMonthlyAutoBackup(ledgerState, nextPrefs);
     }
   };
 
-  const handleSignOut = async () => {
-    setAuthError(null);
-    setCloudNotice(null);
-    if (Capacitor.isNativePlatform()) {
-      await FirebaseAuthentication.signOut();
+  const handleSaveBackupNow = () => {
+    if (!ledgerState) return;
+    const { filename, prefs } = downloadBackupFile(ledgerState);
+    setBackupPrefs(prefs);
+    setBackupNotice({
+      message: `Saved backup file ${filename}. Copy it to a new phone anytime to keep all categories, rules, and transactions.`,
+      canRedownload: true,
+    });
+  };
+
+  const handleRestoreBackupFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const restoredState = parseBackupFileText(text);
+      await commitLedgerState(restoredState);
+      setSelectedAccountId('all');
+      setBackupNotice({
+        message: `Restored backup (${restoredState.statements.length} statements, ${restoredState.transactions.length} transactions, ${restoredState.categories.length} categories).`,
+      });
+      // Best-effort sync of restored state to backend memory store
+      void fetch('/api/ledger/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: restoredState }),
+      }).catch(() => null);
+    } catch (err) {
+      setBackupNotice({
+        message: formatClientError(err, 'Could not restore backup file.'),
+        isError: true,
+      });
     }
-    await signOut(auth);
   };
 
   const handleUploadFiles = async (
@@ -316,9 +314,9 @@ export default function App() {
         if (overrideMonth) {
           formData.append('statementMonth', overrideMonth);
         }
-        if (firebaseUser && cloudState) {
+        if (ledgerState) {
           formData.append('stateless', 'true');
-          formData.append('clientContext', JSON.stringify(cloudState));
+          formData.append('clientContext', JSON.stringify(ledgerState));
         }
         return formData;
       };
@@ -329,13 +327,9 @@ export default function App() {
         totalFiles?: number;
         currentFile?: string;
         state?: LedgerResponse['state'];
-        forecast?: LedgerResponse['forecast'];
-        deterministicInsights?: LedgerResponse['deterministicInsights'];
         importedTransactionsCount?: number;
         skippedDuplicatesCount?: number;
-        uploadedStatements?: BankStatement[];
-        importedTransactions?: Transaction[];
-        updatedAccounts?: BankAccount[];
+        uploadedStatements?: LedgerState['statements'];
         parserNotices?: string[];
       };
 
@@ -353,9 +347,7 @@ export default function App() {
             body: buildFormData(),
           });
           if (startRes.status === 502 || startRes.status === 503 || startRes.status === 504) {
-            lastStartErr = new Error(
-              'The server is waking up or busy. Retrying upload...'
-            );
+            lastStartErr = new Error('The server is waking up or busy. Retrying upload...');
             continue;
           }
           break;
@@ -370,7 +362,6 @@ export default function App() {
       }
 
       const startJson = await safeReadJson<UploadStartResponse>(startRes);
-
       let finalPayload = startJson;
 
       if (startJson.jobId && startJson.status !== 'completed') {
@@ -392,16 +383,10 @@ export default function App() {
                 'The server restarted while processing your PDF. Your file is still queued—please tap Analyze again.'
               );
             }
-            if (
-              pollRes.status === 502 ||
-              pollRes.status === 503 ||
-              pollRes.status === 504
-            ) {
+            if (pollRes.status === 502 || pollRes.status === 503 || pollRes.status === 504) {
               consecutivePollFailures += 1;
               if (consecutivePollFailures >= 6) {
-                throw new Error(
-                  'Lost connection while parsing statement. Please try again.'
-                );
+                throw new Error('Lost connection while parsing statement. Please try again.');
               }
               continue;
             }
@@ -447,60 +432,10 @@ export default function App() {
         }
       }
 
-      if (firebaseUser && cloudState) {
-        const newStatements = Array.isArray(finalPayload.uploadedStatements)
-          ? finalPayload.uploadedStatements
-          : [];
-        const newTransactions = Array.isArray(finalPayload.importedTransactions)
-          ? finalPayload.importedTransactions
-          : [];
-        const updatedAccounts = Array.isArray(finalPayload.updatedAccounts)
-          ? finalPayload.updatedAccounts
-          : [];
-        const nextCurrency =
-          finalPayload.state?.currency && finalPayload.state.currency !== cloudState.currency
-            ? finalPayload.state.currency
-            : cloudState.currency;
-
-        if (newStatements.length > 0 || newTransactions.length > 0) {
-          setUploadProgress('Saving statements to Firebase...');
-          await saveUploadedStatementsToFirestore(firebaseUser.uid, {
-            newStatements,
-            newTransactions,
-            nextCurrency,
-            previousCurrency: cloudState.currency,
-          });
-        }
-        for (const acc of updatedAccounts) {
-          await updateAccountInFirestore(firebaseUser.uid, acc);
-        }
-
-        if (finalPayload.state) {
-          setCloudState(finalPayload.state);
-        } else {
-          setCloudState((prev) => {
-            if (!prev) return prev;
-            const accMap = new Map(prev.accounts.map((a) => [a.id, a]));
-            for (const acc of updatedAccounts) accMap.set(acc.id, acc);
-            return {
-              ...prev,
-              currency: nextCurrency,
-              accounts: Array.from(accMap.values()),
-              statements: [...newStatements, ...prev.statements].sort((a, b) =>
-                b.statementMonth.localeCompare(a.statementMonth)
-              ),
-              transactions: [...newTransactions, ...prev.transactions].sort((a, b) =>
-                b.date.localeCompare(a.date)
-              ),
-            };
-          });
-        }
-      } else if (finalPayload.state && finalPayload.forecast) {
-        setLocalData({
-          state: finalPayload.state,
-          forecast: finalPayload.forecast,
-          deterministicInsights: finalPayload.deterministicInsights ?? [],
-        });
+      if (finalPayload.state) {
+        const nextState = normalizeLedgerState(finalPayload.state);
+        await commitLedgerState(nextState);
+        maybeRunMonthlyAutoBackup(nextState, backupPrefs);
       } else {
         await fetchLedger();
       }
@@ -537,87 +472,44 @@ export default function App() {
     }
   };
 
-  const mutateLedger = async (url: string, options: RequestInit) => {
-    const res = await fetch(`${url}${querySuffix()}`, options);
-    const json = await safeReadJson<LedgerResponse>(res);
-    setLocalData(json);
-  };
-
   const handleRunAiAudit = async () => {
+    if (!ledgerState) return;
     setIsAuditing(true);
     setAuditError(null);
     try {
-      if (firebaseUser && cloudState) {
-        const res = await fetch(`/api/insights/analyze${querySuffix()}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: cloudState }),
-        });
-        const json = await safeReadJson<{
-          newAiInsights: SavingsInsight[];
-          lastAiAuditAt: string;
-        }>(res);
-        const oldIds = cloudState.aiInsights.map((i) => i.id);
-        await replaceAiInsightsInFirestore(
-          firebaseUser.uid,
-          oldIds,
-          json.newAiInsights,
-          json.lastAiAuditAt
-        );
-        setCloudState((prev) =>
-          prev
-            ? {
-                ...prev,
-                aiInsights: json.newAiInsights,
-                lastAiAuditAt: json.lastAiAuditAt,
-              }
-            : prev
-        );
-      } else {
-        await mutateLedger('/api/insights/analyze', { method: 'POST' });
-      }
+      const res = await fetch(`/api/insights/analyze${querySuffix()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: ledgerState }),
+      });
+      const json = await safeReadJson<{
+        newAiInsights: SavingsInsight[];
+        lastAiAuditAt: string;
+      }>(res);
+      await commitLedgerState({
+        ...ledgerState,
+        aiInsights: json.newAiInsights,
+        lastAiAuditAt: json.lastAiAuditAt,
+      });
     } catch (err) {
-      setAuditError(
-        formatClientError(err, 'Savings audit failed.')
-      );
+      setAuditError(formatClientError(err, 'Savings audit failed.'));
     } finally {
       setIsAuditing(false);
     }
   };
 
   const handleRecategorize = async () => {
+    if (!ledgerState) return;
     setIsRecategorizing(true);
     setRecategorizeError(null);
     try {
-      if (firebaseUser && cloudState) {
-        const res = await fetch(`/api/transactions/recategorize${querySuffix()}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: cloudState }),
-        });
-        const json = await safeReadJson<
-          LedgerResponse & { updatedTransactions?: Transaction[] }
-        >(res);
-        const changedTx = json.updatedTransactions ?? [];
-        const prevStmtTotals = new Map(
-          cloudState.statements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
-        );
-        const changedStmts = json.state.statements.filter(
-          (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
-        );
-        if (changedTx.length > 0 || changedStmts.length > 0) {
-          await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
-            updatedTransactions: changedTx,
-            createdRules: [],
-            updatedRules: [],
-            deletedRuleIds: [],
-            updatedStatements: changedStmts,
-          });
-        }
-        setCloudState(json.state);
-      } else {
-        await mutateLedger('/api/transactions/recategorize', { method: 'POST' });
-      }
+      const res = await fetch(`/api/transactions/recategorize${querySuffix()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: ledgerState }),
+      });
+      const json = await safeReadJson<LedgerResponse>(res);
+      await commitLedgerState(normalizeLedgerState(json.state));
     } catch (err) {
       setRecategorizeError(
         formatClientError(err, 'Unable to re-classify transactions.')
@@ -634,120 +526,205 @@ export default function App() {
     applyToMatching = false,
     removeRule = false
   ) => {
-    if (firebaseUser && cloudState) {
-      const targetTx = cloudState.transactions.find((t) => t.id === txId);
-      if (!targetTx) return;
-      const validCat = cloudState.categories.find((c) => c.name === category.trim());
-      if (!validCat) return;
+    if (!ledgerState) return;
+    const targetTx = ledgerState.transactions.find((t) => t.id === txId);
+    if (!targetTx) return;
+    const validCat = ledgerState.categories.find((c) => c.name === category.trim());
+    if (!validCat) return;
 
-      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
-      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
-      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
-      const prevStmtTotals = new Map(
-        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
-      );
+    const nextTransactions = ledgerState.transactions.map((t) => ({ ...t }));
+    const nextRules = ledgerState.merchantRules.map((r) => ({ ...r }));
+    const nextStatements = ledgerState.statements.map((s) => ({ ...s }));
 
-      const updatedTxIds = new Set<string>();
-      const createdRules: MerchantRule[] = [];
-      const updatedRules: MerchantRule[] = [];
-      const deletedRuleIds: string[] = [];
+    const derivedPattern = normalizeMerchantKey(
+      cleanMerchantName(targetTx.merchant || targetTx.rawDescription)
+    );
 
-      const derivedPattern = normalizeMerchantKey(
-        cleanMerchantName(targetTx.merchant || targetTx.rawDescription)
-      );
-
-      if (removeRule && derivedPattern.length >= 2) {
-        for (let i = nextRules.length - 1; i >= 0; i--) {
-          const r = nextRules[i];
-          if (
-            normalizeMerchantKey(r.pattern) === derivedPattern ||
-            r.pattern.toLowerCase() === derivedPattern.toLowerCase()
-          ) {
-            deletedRuleIds.push(r.id);
-            nextRules.splice(i, 1);
-          }
+    if (removeRule && derivedPattern.length >= 2) {
+      for (let i = nextRules.length - 1; i >= 0; i--) {
+        const r = nextRules[i];
+        if (
+          normalizeMerchantKey(r.pattern) === derivedPattern ||
+          r.pattern.toLowerCase() === derivedPattern.toLowerCase()
+        ) {
+          nextRules.splice(i, 1);
         }
       }
-
-      const mainTx = nextTransactions.find((t) => t.id === txId);
-      if (mainTx) {
-        mainTx.category = validCat.name;
-        mainTx.confidence = 1;
-        mainTx.classificationSource = 'user_override';
-        updatedTxIds.add(mainTx.id);
-      }
-
-      if (createRule && derivedPattern.length >= 2) {
-        const existingRule = nextRules.find(
-          (r) =>
-            normalizeMerchantKey(r.pattern) === derivedPattern ||
-            r.pattern.toLowerCase() === derivedPattern.toLowerCase()
-        );
-        if (existingRule) {
-          existingRule.pattern = derivedPattern;
-          existingRule.category = validCat.name;
-          existingRule.updatedAt = new Date().toISOString();
-          existingRule.hitCount += 1;
-          updatedRules.push(existingRule);
-        } else {
-          const newRule: MerchantRule = {
-            id: `rule_${crypto.randomUUID()}`,
-            pattern: derivedPattern,
-            category: validCat.name,
-            updatedAt: new Date().toISOString(),
-            hitCount: 1,
-          };
-          nextRules.unshift(newRule);
-          createdRules.push(newRule);
-        }
-
-        if (applyToMatching) {
-          for (const tx of nextTransactions) {
-            if (tx.id === txId) continue;
-            const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
-            const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
-            if (rawHay.includes(derivedPattern) || normHay.includes(derivedPattern)) {
-              tx.category = validCat.name;
-              tx.confidence = 1;
-              tx.classificationSource = 'learned_rule';
-              updatedTxIds.add(tx.id);
-            }
-          }
-        }
-      }
-
-      const nextState: LedgerState = {
-        ...cloudState,
-        transactions: nextTransactions,
-        merchantRules: nextRules,
-        statements: nextStatements,
-      };
-      recomputeStatementTotals(nextState);
-      const changedStatements = nextStatements.filter(
-        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
-      );
-      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
-
-      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
-        updatedTransactions,
-        createdRules,
-        updatedRules,
-        deletedRuleIds,
-        updatedStatements: changedStatements,
-      });
-      setCloudState(nextState);
-    } else {
-      await mutateLedger(`/api/transactions/${txId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category,
-          createRule,
-          applyToMatching,
-          removeRule,
-        }),
-      });
     }
+
+    const mainTx = nextTransactions.find((t) => t.id === txId);
+    if (mainTx) {
+      mainTx.category = validCat.name;
+      mainTx.confidence = 1;
+      mainTx.classificationSource = 'user_override';
+    }
+
+    if (createRule && derivedPattern.length >= 2) {
+      const existingRule = nextRules.find(
+        (r) =>
+          normalizeMerchantKey(r.pattern) === derivedPattern ||
+          r.pattern.toLowerCase() === derivedPattern.toLowerCase()
+      );
+      if (existingRule) {
+        existingRule.pattern = derivedPattern;
+        existingRule.category = validCat.name;
+        existingRule.updatedAt = new Date().toISOString();
+        existingRule.hitCount += 1;
+      } else {
+        nextRules.unshift({
+          id: `rule_${crypto.randomUUID()}`,
+          pattern: derivedPattern,
+          category: validCat.name,
+          updatedAt: new Date().toISOString(),
+          hitCount: 1,
+        });
+      }
+
+      if (applyToMatching) {
+        for (const tx of nextTransactions) {
+          if (tx.id === txId) continue;
+          const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+          const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+          if (rawHay.includes(derivedPattern) || normHay.includes(derivedPattern)) {
+            tx.category = validCat.name;
+            tx.confidence = 1;
+            tx.classificationSource = 'learned_rule';
+          }
+        }
+      }
+    }
+
+    const nextState: LedgerState = {
+      ...ledgerState,
+      transactions: nextTransactions,
+      merchantRules: nextRules,
+      statements: nextStatements,
+    };
+    recomputeStatementTotals(nextState);
+    await commitLedgerState(nextState);
+  };
+
+  const handleConfirmSplit = async (params: {
+    sourceTxIds: string[];
+    templateTx: Transaction;
+    splitGroupId: string;
+    totalAmount: number;
+    parts: Array<{ category: string; amount: number; notes?: string }>;
+  }) => {
+    if (!ledgerState) return;
+    const { sourceTxIds, templateTx, splitGroupId, totalAmount, parts } = params;
+    const sourceSet = new Set(sourceTxIds);
+    const firstIndex = ledgerState.transactions.findIndex((t) => sourceSet.has(t.id));
+    if (firstIndex === -1) return;
+
+    const remaining = ledgerState.transactions.filter((t) => !sourceSet.has(t.id));
+    const removedBefore = ledgerState.transactions
+      .slice(0, firstIndex)
+      .filter((t) => sourceSet.has(t.id)).length;
+    const insertIndex = Math.max(0, firstIndex - removedBefore);
+
+    const newEntries: Transaction[] = parts.map((part) => ({
+      id: `tx_${crypto.randomUUID()}`,
+      statementId: templateTx.statementId,
+      accountId: templateTx.accountId,
+      statementMonth: templateTx.statementMonth,
+      date: templateTx.date,
+      merchant: templateTx.merchant,
+      rawDescription: templateTx.rawDescription,
+      amount: Math.round(part.amount * 100) / 100,
+      type: templateTx.type,
+      category: part.category,
+      confidence: 1,
+      classificationSource: 'user_override',
+      notes: part.notes,
+      splitGroupId,
+      splitTotalAmount: Math.round(totalAmount * 100) / 100,
+    }));
+
+    const nextTransactions = [
+      ...remaining.slice(0, insertIndex),
+      ...newEntries,
+      ...remaining.slice(insertIndex),
+    ];
+
+    const txCountByStmt = new Map<string, number>();
+    for (const tx of nextTransactions) {
+      txCountByStmt.set(tx.statementId, (txCountByStmt.get(tx.statementId) ?? 0) + 1);
+    }
+
+    const nextStatements = ledgerState.statements.map((s) => ({
+      ...s,
+      transactionCount: txCountByStmt.get(s.id) ?? 0,
+    }));
+
+    const nextState: LedgerState = {
+      ...ledgerState,
+      transactions: nextTransactions,
+      statements: nextStatements,
+    };
+    recomputeStatementTotals(nextState);
+    await commitLedgerState(nextState);
+  };
+
+  const handleMergeSplit = async (params: {
+    splitGroupId: string;
+    category: string;
+  }) => {
+    if (!ledgerState) return;
+    const { splitGroupId, category } = params;
+    const members = ledgerState.transactions.filter(
+      (t) => t.splitGroupId === splitGroupId
+    );
+    if (members.length < 2) return;
+
+    const firstIndex = ledgerState.transactions.findIndex(
+      (t) => t.splitGroupId === splitGroupId
+    );
+    const primary = members[0];
+    const mergedAmount =
+      Math.round(members.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+
+    const mergedTx: Transaction = {
+      id: primary.id,
+      statementId: primary.statementId,
+      accountId: primary.accountId,
+      statementMonth: primary.statementMonth,
+      date: primary.date,
+      merchant: primary.merchant,
+      rawDescription: primary.rawDescription,
+      amount: mergedAmount,
+      type: primary.type,
+      category,
+      confidence: 1,
+      classificationSource: 'user_override',
+    };
+
+    const remaining = ledgerState.transactions.filter(
+      (t) => t.splitGroupId !== splitGroupId
+    );
+    const nextTransactions = [
+      ...remaining.slice(0, Math.max(0, firstIndex)),
+      mergedTx,
+      ...remaining.slice(Math.max(0, firstIndex)),
+    ];
+
+    const txCountByStmt = new Map<string, number>();
+    for (const tx of nextTransactions) {
+      txCountByStmt.set(tx.statementId, (txCountByStmt.get(tx.statementId) ?? 0) + 1);
+    }
+
+    const nextStatements = ledgerState.statements.map((s) => ({
+      ...s,
+      transactionCount: txCountByStmt.get(s.id) ?? 0,
+    }));
+
+    const nextState: LedgerState = {
+      ...ledgerState,
+      transactions: nextTransactions,
+      statements: nextStatements,
+    };
+    recomputeStatementTotals(nextState);
+    await commitLedgerState(nextState);
   };
 
   const handleAddCategory = async (cat: {
@@ -756,64 +733,45 @@ export default function App() {
     monthlyBudget: number | null;
     description: string;
   }) => {
-    if (firebaseUser && cloudState) {
-      const cleanName = cat.name.trim().slice(0, 48);
-      if (!cleanName) throw new Error('Category name is required.');
-      if (
-        cloudState.categories.some(
-          (c) => c.name.toLowerCase() === cleanName.toLowerCase()
-        )
-      ) {
-        throw new Error('A category with this name already exists.');
-      }
-      const newCat: CategoryDefinition = {
-        id: `cat_${crypto.randomUUID()}`,
-        name: cleanName,
-        kind: cat.kind,
-        monthlyBudget:
-          typeof cat.monthlyBudget === 'number' &&
-          Number.isFinite(cat.monthlyBudget) &&
-          cat.monthlyBudget >= 0
-            ? Math.round(cat.monthlyBudget * 100) / 100
-            : null,
-        color: '#334155',
-        description:
-          cat.description.trim().slice(0, 140) ||
-          `Custom ${cat.kind} spending category`,
-      };
-      await createCategoryInFirestore(firebaseUser.uid, newCat);
-      setCloudState((prev) =>
-        prev ? { ...prev, categories: [...prev.categories, newCat] } : prev
-      );
-    } else {
-      await mutateLedger('/api/categories', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cat),
-      });
+    if (!ledgerState) return;
+    const cleanName = cat.name.trim().slice(0, 48);
+    if (!cleanName) throw new Error('Category name is required.');
+    if (
+      ledgerState.categories.some(
+        (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      throw new Error('A category with this name already exists.');
     }
+    const newCat: CategoryDefinition = {
+      id: `cat_${crypto.randomUUID()}`,
+      name: cleanName,
+      kind: cat.kind,
+      monthlyBudget:
+        typeof cat.monthlyBudget === 'number' &&
+        Number.isFinite(cat.monthlyBudget) &&
+        cat.monthlyBudget >= 0
+          ? Math.round(cat.monthlyBudget * 100) / 100
+          : null,
+      color: '#334155',
+      description:
+        cat.description.trim().slice(0, 140) ||
+        `Custom ${cat.kind} spending category`,
+    };
+    await commitLedgerState({
+      ...ledgerState,
+      categories: [...ledgerState.categories, newCat],
+    });
   };
 
   const handleUpdateCategoryBudget = async (id: string, monthlyBudget: number | null) => {
-    if (firebaseUser && cloudState) {
-      await updateCategoryBudgetInFirestore(firebaseUser.uid, id, monthlyBudget);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              categories: prev.categories.map((c) =>
-                c.id === id ? { ...c, monthlyBudget } : c
-              ),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/categories/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ monthlyBudget }),
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      categories: ledgerState.categories.map((c) =>
+        c.id === id ? { ...c, monthlyBudget } : c
+      ),
+    });
   };
 
   const handleAddRule = async (rule: {
@@ -821,179 +779,118 @@ export default function App() {
     category: string;
     applyToExisting?: boolean;
   }) => {
-    if (firebaseUser && cloudState) {
-      const rawPattern = rule.pattern.trim().slice(0, 80);
-      const normPattern = normalizeMerchantKey(rawPattern);
-      if (rawPattern.length < 2 || normPattern.length < 2) {
-        throw new Error('Please enter a company name or keyword (at least 2 characters).');
-      }
-      const validCat = cloudState.categories.find((c) => c.name === rule.category.trim());
-      if (!validCat) throw new Error('Selected category does not exist.');
+    if (!ledgerState) return;
+    const rawPattern = rule.pattern.trim().slice(0, 80);
+    const normPattern = normalizeMerchantKey(rawPattern);
+    if (rawPattern.length < 2 || normPattern.length < 2) {
+      throw new Error('Please enter a company name or keyword (at least 2 characters).');
+    }
+    const validCat = ledgerState.categories.find((c) => c.name === rule.category.trim());
+    if (!validCat) throw new Error('Selected category does not exist.');
 
-      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
-      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
-      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
-      const prevStmtTotals = new Map(
-        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
-      );
+    const nextRules = ledgerState.merchantRules.map((r) => ({ ...r }));
+    const nextTransactions = ledgerState.transactions.map((t) => ({ ...t }));
+    const nextStatements = ledgerState.statements.map((s) => ({ ...s }));
 
-      const createdRules: MerchantRule[] = [];
-      const updatedRules: MerchantRule[] = [];
-      const updatedTxIds = new Set<string>();
+    const existingRule = nextRules.find(
+      (r) =>
+        normalizeMerchantKey(r.pattern) === normPattern ||
+        r.pattern.toLowerCase() === rawPattern.toLowerCase()
+    );
+    if (existingRule) {
+      existingRule.pattern = rawPattern;
+      existingRule.category = validCat.name;
+      existingRule.updatedAt = new Date().toISOString();
+      existingRule.hitCount += 1;
+    } else {
+      const created: MerchantRule = {
+        id: `rule_${crypto.randomUUID()}`,
+        pattern: rawPattern,
+        category: validCat.name,
+        updatedAt: new Date().toISOString(),
+        hitCount: 1,
+      };
+      nextRules.unshift(created);
+    }
 
-      const existingRule = nextRules.find(
-        (r) =>
-          normalizeMerchantKey(r.pattern) === normPattern ||
-          r.pattern.toLowerCase() === rawPattern.toLowerCase()
-      );
-      if (existingRule) {
-        existingRule.pattern = rawPattern;
-        existingRule.category = validCat.name;
-        existingRule.updatedAt = new Date().toISOString();
-        existingRule.hitCount += 1;
-        updatedRules.push(existingRule);
-      } else {
-        const created: MerchantRule = {
-          id: `rule_${crypto.randomUUID()}`,
-          pattern: rawPattern,
-          category: validCat.name,
-          updatedAt: new Date().toISOString(),
-          hitCount: 1,
-        };
-        nextRules.unshift(created);
-        createdRules.push(created);
-      }
-
-      if (rule.applyToExisting !== false) {
-        for (const tx of nextTransactions) {
-          const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
-          const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
-          if (rawHay.includes(rawPattern.toLowerCase()) || normHay.includes(normPattern)) {
-            tx.category = validCat.name;
-            tx.confidence = 1;
-            tx.classificationSource = 'learned_rule';
-            updatedTxIds.add(tx.id);
-          }
+    if (rule.applyToExisting !== false) {
+      for (const tx of nextTransactions) {
+        const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+        const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+        if (rawHay.includes(rawPattern.toLowerCase()) || normHay.includes(normPattern)) {
+          tx.category = validCat.name;
+          tx.confidence = 1;
+          tx.classificationSource = 'learned_rule';
         }
       }
-
-      const nextState: LedgerState = {
-        ...cloudState,
-        merchantRules: nextRules,
-        transactions: nextTransactions,
-        statements: nextStatements,
-      };
-      recomputeStatementTotals(nextState);
-      const changedStatements = nextStatements.filter(
-        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
-      );
-      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
-
-      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
-        updatedTransactions,
-        createdRules,
-        updatedRules,
-        deletedRuleIds: [],
-        updatedStatements: changedStatements,
-      });
-      setCloudState(nextState);
-    } else {
-      await mutateLedger('/api/rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(rule),
-      });
     }
+
+    const nextState: LedgerState = {
+      ...ledgerState,
+      merchantRules: nextRules,
+      transactions: nextTransactions,
+      statements: nextStatements,
+    };
+    recomputeStatementTotals(nextState);
+    await commitLedgerState(nextState);
   };
 
   const handleUpdateRule = async (
     id: string,
     updates: { pattern?: string; category?: string; applyToExisting?: boolean }
   ) => {
-    if (firebaseUser && cloudState) {
-      const nextRules = cloudState.merchantRules.map((r) => ({ ...r }));
-      const rule = nextRules.find((r) => r.id === id);
-      if (!rule) throw new Error('Company rule not found.');
+    if (!ledgerState) return;
+    const nextRules = ledgerState.merchantRules.map((r) => ({ ...r }));
+    const rule = nextRules.find((r) => r.id === id);
+    if (!rule) throw new Error('Company rule not found.');
 
-      if (typeof updates.pattern === 'string' && updates.pattern.trim().length >= 2) {
-        rule.pattern = updates.pattern.trim().slice(0, 80);
-      }
-      if (typeof updates.category === 'string' && updates.category.trim()) {
-        const validCat = cloudState.categories.find((c) => c.name === updates.category!.trim());
-        if (!validCat) throw new Error('Selected category does not exist.');
-        rule.category = validCat.name;
-      }
-      rule.updatedAt = new Date().toISOString();
-
-      const nextTransactions = cloudState.transactions.map((t) => ({ ...t }));
-      const nextStatements = cloudState.statements.map((s) => ({ ...s }));
-      const prevStmtTotals = new Map(
-        nextStatements.map((s) => [s.id, `${s.totalOutflow}|${s.totalInflow}`])
+    if (typeof updates.pattern === 'string' && updates.pattern.trim().length >= 2) {
+      rule.pattern = updates.pattern.trim().slice(0, 80);
+    }
+    if (typeof updates.category === 'string' && updates.category.trim()) {
+      const validCat = ledgerState.categories.find(
+        (c) => c.name === updates.category!.trim()
       );
-      const updatedTxIds = new Set<string>();
+      if (!validCat) throw new Error('Selected category does not exist.');
+      rule.category = validCat.name;
+    }
+    rule.updatedAt = new Date().toISOString();
 
-      if (updates.applyToExisting !== false) {
-        const normPattern = normalizeMerchantKey(rule.pattern);
-        for (const tx of nextTransactions) {
-          const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
-          const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
-          if (
-            rawHay.includes(rule.pattern.toLowerCase()) ||
-            (normPattern.length >= 2 && normHay.includes(normPattern))
-          ) {
-            tx.category = rule.category;
-            tx.confidence = 1;
-            tx.classificationSource = 'learned_rule';
-            updatedTxIds.add(tx.id);
-          }
+    const nextTransactions = ledgerState.transactions.map((t) => ({ ...t }));
+    const nextStatements = ledgerState.statements.map((s) => ({ ...s }));
+
+    if (updates.applyToExisting !== false) {
+      const normPattern = normalizeMerchantKey(rule.pattern);
+      for (const tx of nextTransactions) {
+        const rawHay = `${tx.merchant} ${tx.rawDescription}`.toLowerCase();
+        const normHay = normalizeMerchantKey(`${tx.merchant} ${tx.rawDescription}`);
+        if (
+          rawHay.includes(rule.pattern.toLowerCase()) ||
+          (normPattern.length >= 2 && normHay.includes(normPattern))
+        ) {
+          tx.category = rule.category;
+          tx.confidence = 1;
+          tx.classificationSource = 'learned_rule';
         }
       }
-
-      const nextState: LedgerState = {
-        ...cloudState,
-        merchantRules: nextRules,
-        transactions: nextTransactions,
-        statements: nextStatements,
-      };
-      recomputeStatementTotals(nextState);
-      const changedStatements = nextStatements.filter(
-        (s) => prevStmtTotals.get(s.id) !== `${s.totalOutflow}|${s.totalInflow}`
-      );
-      const updatedTransactions = nextTransactions.filter((t) => updatedTxIds.has(t.id));
-
-      await persistTransactionAndRuleChangesInFirestore(firebaseUser.uid, {
-        updatedTransactions,
-        createdRules: [],
-        updatedRules: [rule],
-        deletedRuleIds: [],
-        updatedStatements: changedStatements,
-      });
-      setCloudState(nextState);
-    } else {
-      await mutateLedger(`/api/rules/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
     }
+
+    const nextState: LedgerState = {
+      ...ledgerState,
+      merchantRules: nextRules,
+      transactions: nextTransactions,
+      statements: nextStatements,
+    };
+    recomputeStatementTotals(nextState);
+    await commitLedgerState(nextState);
   };
 
   const handleDeleteRule = async (id: string) => {
-    if (firebaseUser && cloudState) {
-      await deleteRuleFromFirestore(firebaseUser.uid, id);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              merchantRules: prev.merchantRules.filter((r) => r.id !== id),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/rules/${id}`, {
-        method: 'DELETE',
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      merchantRules: ledgerState.merchantRules.filter((r) => r.id !== id),
+    });
   };
 
   const handleUpdateAccount = async (
@@ -1005,37 +902,25 @@ export default function App() {
       lastFour?: string;
     }
   ) => {
-    if (firebaseUser && cloudState) {
-      const existing = cloudState.accounts.find((a) => a.id === id);
-      if (!existing) return;
-      const updated: BankAccount = {
-        ...existing,
-        name: updates.name?.trim() ? updates.name.trim().slice(0, 50) : existing.name,
-        institution: updates.institution?.trim()
-          ? updates.institution.trim().slice(0, 60)
-          : existing.institution,
-        accountType: updates.accountType ?? existing.accountType,
-        lastFour:
-          typeof updates.lastFour === 'string'
-            ? updates.lastFour.replace(/\D/g, '').slice(-4)
-            : existing.lastFour,
-      };
-      await updateAccountInFirestore(firebaseUser.uid, updated);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              accounts: prev.accounts.map((a) => (a.id === id ? updated : a)),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/accounts/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
-    }
+    if (!ledgerState) return;
+    const existing = ledgerState.accounts.find((a) => a.id === id);
+    if (!existing) return;
+    const updated: BankAccount = {
+      ...existing,
+      name: updates.name?.trim() ? updates.name.trim().slice(0, 50) : existing.name,
+      institution: updates.institution?.trim()
+        ? updates.institution.trim().slice(0, 60)
+        : existing.institution,
+      accountType: updates.accountType ?? existing.accountType,
+      lastFour:
+        typeof updates.lastFour === 'string'
+          ? updates.lastFour.replace(/\D/g, '').slice(-4)
+          : existing.lastFour,
+    };
+    await commitLedgerState({
+      ...ledgerState,
+      accounts: ledgerState.accounts.map((a) => (a.id === id ? updated : a)),
+    });
   };
 
   const handleAddAccount = async (acc: {
@@ -1044,139 +929,73 @@ export default function App() {
     accountType: AccountType;
     lastFour: string;
   }) => {
-    if (firebaseUser && cloudState) {
-      const cleanName = acc.name.trim().slice(0, 50);
-      if (!cleanName) throw new Error('Account name is required.');
-      const newAcc: BankAccount = {
-        id: `acc_${crypto.randomUUID()}`,
-        name: cleanName,
-        institution: acc.institution.trim().slice(0, 60) || 'Bank Institution',
-        accountType: acc.accountType || 'checking',
-        lastFour: acc.lastFour.replace(/\D/g, '').slice(-4),
-        color: '#334155',
-      };
-      await createAccountInFirestore(firebaseUser.uid, newAcc);
-      setCloudState((prev) =>
-        prev ? { ...prev, accounts: [...prev.accounts, newAcc] } : prev
-      );
-    } else {
-      await mutateLedger('/api/accounts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(acc),
-      });
-    }
+    if (!ledgerState) return;
+    const cleanName = acc.name.trim().slice(0, 50);
+    if (!cleanName) throw new Error('Account name is required.');
+    const newAcc: BankAccount = {
+      id: `acc_${crypto.randomUUID()}`,
+      name: cleanName,
+      institution: acc.institution.trim().slice(0, 60) || 'Bank Institution',
+      accountType: acc.accountType || 'checking',
+      lastFour: acc.lastFour.replace(/\D/g, '').slice(-4),
+      color: '#334155',
+    };
+    await commitLedgerState({
+      ...ledgerState,
+      accounts: [...ledgerState.accounts, newAcc],
+    });
   };
 
   const handleDeleteStatement = async (id: string) => {
-    if (firebaseUser && cloudState) {
-      const txIds = cloudState.transactions
-        .filter((t) => t.statementId === id)
-        .map((t) => t.id);
-      await deleteStatementFromFirestore(firebaseUser.uid, id, txIds);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              statements: prev.statements.filter((s) => s.id !== id),
-              transactions: prev.transactions.filter((t) => t.statementId !== id),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/statements/${id}`, {
-        method: 'DELETE',
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      statements: ledgerState.statements.filter((s) => s.id !== id),
+      transactions: ledgerState.transactions.filter((t) => t.statementId !== id),
+    });
   };
 
   const handleReassignStatementAccount = async (stmtId: string, accId: string) => {
-    if (firebaseUser && cloudState) {
-      const stmt = cloudState.statements.find((s) => s.id === stmtId);
-      if (!stmt) return;
-      const updatedStmt: BankStatement = { ...stmt, accountId: accId };
-      const affectedTx = cloudState.transactions
-        .filter((t) => t.statementId === stmtId)
-        .map((t) => ({ ...t, accountId: accId }));
-      await reassignStatementInFirestore(firebaseUser.uid, updatedStmt, affectedTx);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              statements: prev.statements.map((s) =>
-                s.id === stmtId ? updatedStmt : s
-              ),
-              transactions: prev.transactions.map((t) =>
-                t.statementId === stmtId ? { ...t, accountId: accId } : t
-              ),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/statements/${stmtId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId: accId }),
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      statements: ledgerState.statements.map((s) =>
+        s.id === stmtId ? { ...s, accountId: accId } : s
+      ),
+      transactions: ledgerState.transactions.map((t) =>
+        t.statementId === stmtId ? { ...t, accountId: accId } : t
+      ),
+    });
   };
 
   const handleUpdateInsightStatus = async (
     id: string,
     status: 'open' | 'saved' | 'dismissed'
   ) => {
-    if (firebaseUser && cloudState) {
-      await updateInsightStatusInFirestore(firebaseUser.uid, id, status);
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              aiInsights: prev.aiInsights.map((i) =>
-                i.id === id ? { ...i, status } : i
-              ),
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger(`/api/insights/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      aiInsights: ledgerState.aiInsights.map((i) =>
+        i.id === id ? { ...i, status } : i
+      ),
+    });
   };
 
   const handleResetLedger = async () => {
-    if (firebaseUser && cloudState) {
-      await resetLedgerInFirestore(firebaseUser.uid, {
-        statementIds: cloudState.statements.map((s) => s.id),
-        transactionIds: cloudState.transactions.map((t) => t.id),
-        insightIds: cloudState.aiInsights.map((i) => i.id),
-        ruleIdsToDelete: [],
-      });
-      setCloudState((prev) =>
-        prev
-          ? {
-              ...prev,
-              statements: [],
-              transactions: [],
-              aiInsights: [],
-              lastAiAuditAt: null,
-            }
-          : prev
-      );
-    } else {
-      await mutateLedger('/api/ledger/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clearRules: false }),
-      });
-    }
+    if (!ledgerState) return;
+    await commitLedgerState({
+      ...ledgerState,
+      statements: [],
+      transactions: [],
+      aiInsights: [],
+      lastAiAuditAt: null,
+    });
   };
 
   const state = data?.state;
   const forecast = data?.forecast;
   const deterministicInsights = data?.deterministicInsights ?? [];
+  const hasData = state ? hasUserLedgerData(state) : false;
 
   const totalSavingsAnnual = useMemo(() => {
     if (!state) return 0;
@@ -1253,37 +1072,14 @@ export default function App() {
 
         {state && (
           <div className="p-4 border-t border-slate-200 space-y-3">
-            {firebaseUser ? (
-              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
-                    <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                    Firebase Synced
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:text-emerald-950"
-                  >
-                    <LogOut className="w-3 h-3" />
-                    Sign out
-                  </button>
-                </div>
-                <p className="text-[11px] text-emerald-800 truncate">
-                  {firebaseUser.displayName || firebaseUser.email}
-                </p>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-60"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                {isSigningIn ? 'Connecting...' : 'Sign in with Google'}
-              </button>
-            )}
+            <LocalBackupPanel
+              compact
+              prefs={backupPrefs}
+              hasData={hasData}
+              onToggleAutoMonthly={handleToggleAutoMonthly}
+              onSaveBackupNow={handleSaveBackupNow}
+              onRestoreBackupFile={handleRestoreBackupFile}
+            />
 
             <div className="text-xs text-slate-500 space-y-1">
               <div className="flex justify-between">
@@ -1350,8 +1146,8 @@ export default function App() {
             className="fixed inset-0 bg-slate-900/40"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-50 w-64 bg-white h-full border-r border-slate-200 flex flex-col">
-            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
+          <aside className="relative z-50 w-64 bg-white h-full border-r border-slate-200 flex flex-col overflow-y-auto">
+            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
               <span className="text-lg font-display font-bold text-slate-900">
                 Huxfer
               </span>
@@ -1364,7 +1160,7 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="p-4 space-y-1">
+            <nav className="flex-1 p-4 space-y-1">
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -1387,6 +1183,22 @@ export default function App() {
                 );
               })}
             </nav>
+
+            {state && (
+              <div className="p-4 border-t border-slate-200">
+                <LocalBackupPanel
+                  compact
+                  prefs={backupPrefs}
+                  hasData={hasData}
+                  onToggleAutoMonthly={handleToggleAutoMonthly}
+                  onSaveBackupNow={handleSaveBackupNow}
+                  onRestoreBackupFile={async (file) => {
+                    await handleRestoreBackupFile(file);
+                    setMobileMenuOpen(false);
+                  }}
+                />
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -1413,27 +1225,14 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {authReady && !firebaseUser && (
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                {isSigningIn ? 'Signing in...' : 'Sync with Google'}
-              </button>
-            )}
-            {authReady && firebaseUser && (
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span>Sign out</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setBackupModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-teal-700" />
+              <span>Backup</span>
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
@@ -1471,54 +1270,39 @@ export default function App() {
         </nav>
 
         <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full mx-auto space-y-6">
-          {authError && (
-            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-900">
-              <span>{authError}</span>
-              <button
-                type="button"
-                onClick={() => setAuthError(null)}
-                className="font-semibold text-red-700 hover:underline shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {cloudNotice && (
-            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-900">
-              <span>{cloudNotice}</span>
-              <button
-                type="button"
-                onClick={() => setCloudNotice(null)}
-                className="font-semibold text-emerald-800 hover:underline shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {authReady && !firebaseUser && !loading && (
-            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                  <Cloud className="w-4 h-4 text-teal-700 shrink-0" />
-                  Connect your Firebase database
-                </h2>
-                <p className="text-xs text-slate-600">
-                  Sign in with Google to store your statements, transactions, categories, and company rules permanently in Firebase across sessions and devices.
-                </p>
+          {backupNotice && (
+            <div
+              className={`p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs border ${
+                backupNotice.isError
+                  ? 'bg-red-50 border-red-200 text-red-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <span>{backupNotice.message}</span>
+              <div className="flex items-center gap-3 shrink-0">
+                {backupNotice.canRedownload && hasData && (
+                  <button
+                    type="button"
+                    onClick={handleSaveBackupNow}
+                    className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download again
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBackupNotice(null)}
+                  className={`font-semibold hover:underline ${
+                    backupNotice.isError ? 'text-red-700' : 'text-emerald-800'
+                  }`}
+                >
+                  Dismiss
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                {isSigningIn ? 'Connecting...' : 'Sign in with Google'}
-              </button>
-            </section>
+            </div>
           )}
+
           {loading ? (
             <div className="space-y-4">
               <div className="h-32 bg-white border border-slate-200 rounded-xl animate-pulse" />
@@ -1537,7 +1321,7 @@ export default function App() {
               <p className="mt-1 text-red-700">{loadError}</p>
               <button
                 type="button"
-                onClick={() => fetchLedger()}
+                onClick={() => void fetchLedger()}
                 className="mt-3 px-4 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-md"
               >
                 Retry
@@ -1681,6 +1465,7 @@ export default function App() {
                     onSelectAccountId={(id) => setSelectedAccountId(id)}
                     onToggleTransfers={(val) => setIncludeTransfers(val)}
                     onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onSplitTransaction={(tx) => setSplitTargetTx(tx)}
                     onAddCategory={handleAddCategory}
                     onRecategorize={handleRecategorize}
                     onGoToUpload={() => setActiveTab('overview')}
@@ -1700,6 +1485,7 @@ export default function App() {
                     onChangeAccountId={(id) => setSelectedAccountId(id)}
                     onToggleTransfers={(val) => setIncludeTransfers(val)}
                     onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onSplitTransaction={(tx) => setSplitTargetTx(tx)}
                     onAddCategory={handleAddCategory}
                     onOpenMonthlyExpenses={() => setActiveTab('expenses')}
                     onGoToUpload={() => setActiveTab('overview')}
@@ -1716,6 +1502,7 @@ export default function App() {
                     selectedAccountId={selectedAccountId}
                     onSelectAccountId={(id) => setSelectedAccountId(id)}
                     onUpdateTransactionCategory={handleUpdateTransactionCategory}
+                    onSplitTransaction={(tx) => setSplitTargetTx(tx)}
                     onAddCategory={handleAddCategory}
                     onUpdateCategoryBudget={handleUpdateCategoryBudget}
                     onAddRule={handleAddRule}
@@ -1746,6 +1533,39 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {state && (
+        <BackupModal
+          open={backupModalOpen}
+          prefs={backupPrefs}
+          hasData={hasData}
+          stats={{
+            accounts: state.accounts.length,
+            statements: state.statements.length,
+            transactions: state.transactions.length,
+            categories: state.categories.length,
+            rules: state.merchantRules.length,
+          }}
+          onClose={() => setBackupModalOpen(false)}
+          onToggleAutoMonthly={handleToggleAutoMonthly}
+          onSaveBackupNow={handleSaveBackupNow}
+          onRestoreBackupFile={handleRestoreBackupFile}
+        />
+      )}
+
+      {state && (
+        <SplitTransactionModal
+          tx={splitTargetTx}
+          allTransactions={state.transactions}
+          categories={state.categories}
+          accounts={state.accounts}
+          currency={state.currency}
+          onClose={() => setSplitTargetTx(null)}
+          onAddCategory={handleAddCategory}
+          onConfirmSplit={handleConfirmSplit}
+          onMergeSplit={handleMergeSplit}
+        />
+      )}
     </div>
   );
 }
