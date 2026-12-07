@@ -135,40 +135,6 @@ export default function App() {
     return fallback;
   };
 
-  const safeReadJson = async <T,>(res: Response): Promise<T> => {
-    const rawText = await res.text();
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      parsed = JSON.parse(rawText) as Record<string, unknown>;
-    } catch {
-      throw new Error(
-        res.status === 504 || res.status === 502 || res.status === 503
-          ? 'The server took too long to respond. Please try again in a few seconds.'
-          : `Unexpected server response (HTTP ${res.status}). Please retry.`
-      );
-    }
-    if (!res.ok) {
-      const errMsg =
-        typeof parsed?.error === 'string' && parsed.error
-          ? parsed.error
-          : `Request failed (HTTP ${res.status}).`;
-      throw new Error(errMsg);
-    }
-    return parsed as T;
-  };
-
-  const querySuffix = useCallback(
-    (month = targetMonth, accId = selectedAccountId, transfers = includeTransfers) => {
-      const params = new URLSearchParams({
-        targetMonth: String(month),
-        accountId: accId,
-        includeTransfers: String(transfers),
-      });
-      return `?${params.toString()}`;
-    },
-    [targetMonth, selectedAccountId, includeTransfers]
-  );
-
   const commitLedgerState = useCallback(async (nextState: LedgerState) => {
     const stamped: LedgerState = {
       ...nextState,
@@ -314,223 +280,20 @@ export default function App() {
   };
 
   const handleUploadFiles = async (
-    items: Array<{ file: File; accountId: string }>,
-    overrideMonth?: string,
-    parserMode: 'auto' | 'local' = 'auto'
+    _items: Array<{ file: File; accountId: string }>,
+    _overrideMonth?: string,
+    _parserMode: 'auto' | 'local' = 'auto'
   ): Promise<boolean> => {
     setUploadError(
-      'PDF analysis is handled by the optional Huxfer processing server and is not available offline yet. Your saved accounts, transactions, categories, rules, forecasts and backups remain available offline.'
+      'PDF statement extraction is not yet included in the offline app. Your existing statements and transactions remain stored on this phone; importing new PDFs requires the Huxfer processing server.'
     );
     return false;
-
-    setIsUploading(true);
-    setUploadProgress(
-      parserMode === 'local'
-        ? `Parsing ${items.length} PDF ${items.length === 1 ? 'statement' : 'statements'} locally...`
-        : `Uploading ${items.length} PDF ${items.length === 1 ? 'statement' : 'statements'}...`
-    );
-    setUploadError(null);
-    setUploadSuccess(null);
-    try {
-      const buildFormData = () => {
-        const formData = new FormData();
-        const fileAccountIds: string[] = [];
-        for (const item of items) {
-          formData.append('files', item.file);
-          fileAccountIds.push(item.accountId);
-        }
-        formData.append('fileAccountIds', JSON.stringify(fileAccountIds));
-        formData.append('parserMode', parserMode);
-        if (overrideMonth) {
-          formData.append('statementMonth', overrideMonth);
-        }
-        if (ledgerState) {
-          formData.append('stateless', 'true');
-          formData.append('clientContext', JSON.stringify(ledgerState));
-        }
-        return formData;
-      };
-
-      type UploadStartResponse = {
-        jobId?: string;
-        status?: string;
-        totalFiles?: number;
-        currentFile?: string;
-        state?: LedgerResponse['state'];
-        importedTransactionsCount?: number;
-        skippedDuplicatesCount?: number;
-        uploadedStatements?: LedgerState['statements'];
-        parserNotices?: string[];
-      };
-
-      let startRes: Response | null = null;
-      let lastStartErr: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          if (attempt > 0) {
-            setUploadProgress('Reconnecting to server...');
-            await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
-            await fetch('/api/health').catch(() => null);
-          }
-          startRes = await fetch(`/api/statements/upload${querySuffix()}`, {
-            method: 'POST',
-            body: buildFormData(),
-          });
-          if (startRes.status === 502 || startRes.status === 503 || startRes.status === 504) {
-            lastStartErr = new Error('The server is waking up or busy. Retrying upload...');
-            continue;
-          }
-          break;
-        } catch (err) {
-          lastStartErr = err;
-          if (!isNetworkError(err)) throw err;
-        }
-      }
-
-      if (!startRes) {
-        throw lastStartErr ?? new Error('Unable to upload PDF statement.');
-      }
-
-      const startJson = await safeReadJson<UploadStartResponse>(startRes);
-      let finalPayload = startJson;
-
-      if (startJson.jobId && startJson.status !== 'completed') {
-        const deadline = Date.now() + 210_000;
-        let consecutivePollFailures = 0;
-        let pollAttempt = 0;
-
-        while (Date.now() < deadline) {
-          const pollDelayMs = pollAttempt < 3 ? 350 : 900;
-          pollAttempt += 1;
-          await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
-          try {
-            const pollRes = await fetch(
-              `/api/statements/jobs/${encodeURIComponent(startJson.jobId)}${querySuffix()}`
-            );
-
-            if (pollRes.status === 404) {
-              throw new Error(
-                'The server restarted while processing your PDF. Your file is still queued—please tap Analyze again.'
-              );
-            }
-            if (pollRes.status === 502 || pollRes.status === 503 || pollRes.status === 504) {
-              consecutivePollFailures += 1;
-              if (consecutivePollFailures >= 6) {
-                throw new Error('Lost connection while parsing statement. Please try again.');
-              }
-              continue;
-            }
-
-            const pollJson = await safeReadJson<
-              UploadStartResponse & {
-                processedFiles?: number;
-                statusMessage?: string;
-                error?: string;
-              }
-            >(pollRes);
-            consecutivePollFailures = 0;
-
-            if (pollJson.status === 'failed') {
-              throw new Error(pollJson.error || 'Failed to process PDF statement.');
-            }
-            if (pollJson.status === 'completed') {
-              finalPayload = pollJson;
-              break;
-            }
-            const doneCount = pollJson.processedFiles ?? 0;
-            const total = pollJson.totalFiles ?? items.length;
-            setUploadProgress(
-              pollJson.statusMessage ||
-                `Parsing ${pollJson.currentFile || 'statement'} (${Math.min(doneCount + 1, total)}/${total})...`
-            );
-          } catch (pollErr) {
-            if (isNetworkError(pollErr)) {
-              consecutivePollFailures += 1;
-              if (consecutivePollFailures < 6) {
-                await new Promise((resolve) =>
-                  setTimeout(resolve, 1000 * consecutivePollFailures)
-                );
-                continue;
-              }
-            }
-            throw pollErr;
-          }
-        }
-
-        if (finalPayload.status !== 'completed') {
-          throw new Error('Statement processing timed out. Please try again.');
-        }
-      }
-
-      if (finalPayload.state) {
-        const nextState = normalizeLedgerState(finalPayload.state);
-        await commitLedgerState(nextState);
-        maybeRunMonthlyAutoBackup(nextState, backupPrefs);
-      } else {
-        await fetchLedger();
-      }
-
-      const count = Number(finalPayload.importedTransactionsCount) || 0;
-      const skipped = Number(finalPayload.skippedDuplicatesCount) || 0;
-      const stmtCount = Array.isArray(finalPayload.uploadedStatements)
-        ? finalPayload.uploadedStatements.length
-        : items.length;
-      const notices = Array.isArray(finalPayload.parserNotices)
-        ? finalPayload.parserNotices.filter(Boolean)
-        : [];
-      const noticeText = notices.length > 0 ? ` (${notices[0]})` : '';
-      if (count === 0 && skipped > 0) {
-        setUploadSuccess(
-          `No new transactions added — all ${skipped} ${skipped === 1 ? 'entry was' : 'entries were'} already imported from an earlier upload.`
-        );
-      } else if (skipped > 0) {
-        setUploadSuccess(
-          `Processed ${stmtCount} PDF ${stmtCount === 1 ? 'statement' : 'statements'}: added ${count} new transactions and skipped ${skipped} previously imported ${skipped === 1 ? 'entry' : 'entries'}.`
-        );
-      } else {
-        setUploadSuccess(
-          `Processed ${stmtCount} PDF ${stmtCount === 1 ? 'statement' : 'statements'} and categorized ${count} transactions.${noticeText}`
-        );
-      }
-      return true;
-    } catch (err) {
-      setUploadError(formatClientError(err, 'Failed to process PDF statement.'));
-      return false;
-    } finally {
-      setIsUploading(false);
-      setUploadProgress(null);
-    }
   };
 
   const handleRunAiAudit = async () => {
-    if (!ledgerState) return;
     setAuditError(
-      'The deep savings audit uses the optional online Huxfer AI service. Your local spending insights remain available offline.'
+      'The deep savings audit uses the online Huxfer AI service and is unavailable offline. Your automatic local spending insights remain available.'
     );
-    return;
-
-    setIsAuditing(true);
-    setAuditError(null);
-    try {
-      const res = await fetch(`/api/insights/analyze${querySuffix()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: ledgerState }),
-      });
-      const json = await safeReadJson<{
-        newAiInsights: SavingsInsight[];
-        lastAiAuditAt: string;
-      }>(res);
-      await commitLedgerState({
-        ...ledgerState,
-        aiInsights: json.newAiInsights,
-        lastAiAuditAt: json.lastAiAuditAt,
-      });
-    } catch (err) {
-      setAuditError(formatClientError(err, 'Savings audit failed.'));
-    } finally {
-      setIsAuditing(false);
-    }
   };
 
   const handleRecategorize = async () => {
