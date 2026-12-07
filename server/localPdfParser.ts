@@ -849,7 +849,7 @@ function detectBankAndAccountMetadata(
 }
 
 export async function parsePdfStatementLocally(params: {
-  pdfBuffer: Buffer;
+  pdfBuffer: Uint8Array;
   filename: string;
   categories: CategoryDefinition[];
   accounts: BankAccount[];
