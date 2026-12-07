@@ -17,6 +17,7 @@ import {
 import type {
   AccountType,
   BankAccount,
+  BankStatement,
   CategoryDefinition,
   CategoryKind,
   LedgerResponse,
@@ -32,6 +33,8 @@ import {
   normalizeMerchantKey,
 } from '../server/analytics';
 import { cleanMerchantName, recomputeStatementTotals } from './utils/ledgerDefaults';
+import { parsePdfStatementLocally } from '../server/localPdfParser';
+import { filterOutExistingTransactions } from '../server/dedup';
 import {
   type BackupPreferences,
   downloadBackupFile,
@@ -280,14 +283,238 @@ export default function App() {
   };
 
   const handleUploadFiles = async (
-    _items: Array<{ file: File; accountId: string }>,
-    _overrideMonth?: string,
-    _parserMode: 'auto' | 'local' = 'auto'
+    items: Array<{ file: File; accountId: string }>,
+    overrideMonth?: string,
+    _parserMode: 'auto' | 'local' = 'local'
   ): Promise<boolean> => {
-    setUploadError(
-      'PDF statement extraction is not yet included in the offline app. Your existing statements and transactions remain stored on this phone; importing new PDFs requires the Huxfer processing server.'
-    );
-    return false;
+    if (!ledgerState || items.length === 0 || isUploading) return false;
+
+    setIsUploading(true);
+    setUploadError(null);
+    setUploadSuccess(null);
+    let workingState: LedgerState = {
+      ...ledgerState,
+      accounts: ledgerState.accounts.map((account) => ({ ...account })),
+      statements: [...ledgerState.statements],
+      transactions: [...ledgerState.transactions],
+    };
+    let importedCount = 0;
+    let duplicateCount = 0;
+    const notices: string[] = [];
+
+    try {
+      for (let index = 0; index < items.length; index += 1) {
+        const { file, accountId: requestedAccountId } = items[index];
+        setUploadProgress(`Reading ${index + 1} of ${items.length}: ${file.name}`);
+
+        if (file.size < 8 || file.size > 20 * 1024 * 1024) {
+          notices.push(`${file.name}: file must be a PDF no larger than 20 MB.`);
+          continue;
+        }
+
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const signature = new TextDecoder().decode(bytes.subarray(0, 5));
+        if (signature !== '%PDF-') {
+          notices.push(`${file.name}: this file is not a valid PDF.`);
+          continue;
+        }
+
+        const parsed = await parsePdfStatementLocally({
+          pdfBuffer: bytes,
+          filename: file.name,
+          categories: workingState.categories,
+          accounts: workingState.accounts,
+          learnedRules: workingState.merchantRules,
+          overrideMonth:
+            overrideMonth && /^\d{4}-\d{2}$/.test(overrideMonth)
+              ? overrideMonth
+              : undefined,
+        });
+
+        if (!parsed || parsed.transactions.length === 0) {
+          notices.push(
+            `${file.name}: no readable transaction rows were found. This parser needs selectable text; scanned/image-only PDFs need OCR.`
+          );
+          continue;
+        }
+
+        const selectedAccount = workingState.accounts.find(
+          (account) => account.id === requestedAccountId
+        );
+        const matchedAccount = parsed.matchedAccountId
+          ? workingState.accounts.find((account) => account.id === parsed.matchedAccountId)
+          : undefined;
+        const detectedTail = parsed.detectedLastFour || '';
+        const compatible = workingState.accounts.filter((account) =>
+          parsed.statementAccountType === 'credit_card'
+            ? account.accountType === 'credit_card'
+            : parsed.statementAccountType === 'savings'
+              ? account.accountType === 'savings'
+              : account.accountType === 'checking'
+        );
+        const tailMatch = detectedTail
+          ? compatible.find(
+              (account) =>
+                account.lastFour &&
+                (account.lastFour === detectedTail ||
+                  detectedTail.endsWith(account.lastFour) ||
+                  account.lastFour.endsWith(detectedTail))
+            )
+          : undefined;
+        const bankMatch =
+          parsed.bankName && parsed.bankName !== 'Bank Statement'
+            ? compatible.find((account) =>
+                account.institution.toLowerCase().includes(parsed.bankName.toLowerCase())
+              )
+            : undefined;
+        const resolvedAccount =
+          (requestedAccountId !== 'auto' ? selectedAccount : undefined) ||
+          tailMatch ||
+          (matchedAccount && compatible.some((account) => account.id === matchedAccount.id)
+            ? matchedAccount
+            : undefined) ||
+          bankMatch ||
+          compatible[0] ||
+          workingState.accounts[0];
+
+        if (!resolvedAccount) {
+          notices.push(`${file.name}: create an account before importing statements.`);
+          continue;
+        }
+
+        const accountIndex = workingState.accounts.findIndex(
+          (account) => account.id === resolvedAccount.id
+        );
+        const account = { ...workingState.accounts[accountIndex] };
+        if (!account.lastFour && detectedTail) account.lastFour = detectedTail;
+        if (
+          account.institution.startsWith('Bank Account') &&
+          parsed.bankName &&
+          parsed.bankName !== 'Bank Statement'
+        ) {
+          account.institution = parsed.bankName;
+        }
+        workingState.accounts[accountIndex] = account;
+
+        const statementId = `stmt_${crypto.randomUUID()}`;
+        const monthOverride =
+          overrideMonth && /^\d{4}-\d{2}$/.test(overrideMonth)
+            ? overrideMonth
+            : undefined;
+        const rawTransactions: Transaction[] = parsed.transactions.map((transaction) => ({
+          id: `tx_${crypto.randomUUID()}`,
+          statementId,
+          accountId: resolvedAccount.id,
+          statementMonth:
+            monthOverride ||
+            (/^\d{4}-\d{2}-\d{2}$/.test(transaction.date)
+              ? transaction.date.slice(0, 7)
+              : parsed.statementMonth),
+          date: transaction.date,
+          merchant: transaction.merchant,
+          rawDescription: transaction.rawDescription,
+          amount: transaction.amount,
+          type: transaction.type,
+          category: transaction.category,
+          confidence: transaction.confidence,
+          classificationSource: 'ml_model',
+        }));
+        const categorized = applyLearnedRulesToTransactions(
+          rawTransactions,
+          workingState.merchantRules
+        );
+        const existingForAccount = workingState.transactions.filter(
+          (transaction) => transaction.accountId === resolvedAccount.id
+        );
+        const { unique, skippedCount } = filterOutExistingTransactions(
+          existingForAccount,
+          categorized
+        );
+        duplicateCount += skippedCount;
+
+        if (unique.length === 0) {
+          notices.push(`${file.name}: all ${skippedCount} transactions were already imported.`);
+          continue;
+        }
+
+        const categoryKinds = new Map(
+          workingState.categories.map((category) => [category.name, category.kind])
+        );
+        const totalOutflow = Math.round(
+          unique
+            .filter(
+              (transaction) =>
+                transaction.type === 'debit' &&
+                categoryKinds.get(transaction.category) !== 'income' &&
+                categoryKinds.get(transaction.category) !== 'transfer'
+            )
+            .reduce((sum, transaction) => sum + transaction.amount, 0) * 100
+        ) / 100;
+        const totalInflow = Math.round(
+          unique
+            .filter(
+              (transaction) =>
+                transaction.type === 'credit' &&
+                categoryKinds.get(transaction.category) !== 'transfer'
+            )
+            .reduce((sum, transaction) => sum + transaction.amount, 0) * 100
+        ) / 100;
+        const dates = unique
+          .map((transaction) => transaction.date)
+          .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date))
+          .sort();
+        const statement: BankStatement = {
+          id: statementId,
+          accountId: resolvedAccount.id,
+          filename: file.name.slice(0, 140),
+          bankName: parsed.bankName,
+          accountLabel: parsed.accountLabel,
+          statementMonth: parsed.statementMonth,
+          periodStart: dates[0] || parsed.periodStart,
+          periodEnd: dates[dates.length - 1] || parsed.periodEnd,
+          currency: parsed.currency,
+          totalOutflow,
+          totalInflow,
+          transactionCount: unique.length,
+          uploadedAt: new Date().toISOString(),
+        };
+
+        if (workingState.statements.length === 0 && parsed.currency) {
+          workingState.currency = parsed.currency;
+        }
+        workingState.statements = [...workingState.statements, statement].sort(
+          (a, b) => b.statementMonth.localeCompare(a.statementMonth)
+        );
+        workingState.transactions = [...workingState.transactions, ...unique].sort(
+          (a, b) => b.date.localeCompare(a.date)
+        );
+        importedCount += unique.length;
+      }
+
+      if (importedCount > 0) {
+        recomputeStatementTotals(workingState);
+        await commitLedgerState(workingState);
+        setUploadSuccess(
+          `Imported ${importedCount} transactions from ${items.length} selected PDF(s) and saved them on this phone.` +
+            (duplicateCount > 0 ? ` Skipped ${duplicateCount} previously imported duplicates.` : '')
+        );
+      }
+      if (notices.length > 0) {
+        setUploadError(notices.join(' '));
+      }
+      if (importedCount === 0 && notices.length === 0) {
+        setUploadError('No new transactions were imported.');
+      }
+      return importedCount > 0;
+    } catch (err) {
+      setUploadError(
+        formatClientError(err, 'The PDF could not be processed on this device.')
+      );
+      return false;
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(null);
+    }
   };
 
   const handleRunAiAudit = async () => {
@@ -853,7 +1080,7 @@ export default function App() {
     navItems.find((n) => n.id === activeTab)?.label ?? 'Spending Overview';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen w-full max-w-full min-w-0 overflow-x-clip bg-slate-50 text-slate-900 flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-r border-slate-200 bg-white">
         <div className="h-16 px-6 flex items-center border-b border-slate-200">
@@ -1024,7 +1251,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 shrink-0">
+        <header className="min-h-16 w-full min-w-0 bg-white border-b border-slate-200 px-3 sm:px-8 py-2 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1043,7 +1270,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               disabled={!state || isSavingLocally}
@@ -1078,10 +1305,10 @@ export default function App() {
             <button
               type="button"
               onClick={scrollToUploadPanel}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Upload PDFs</span>
+              <span className="hidden sm:inline">Upload PDFs</span><span className="sm:hidden">PDFs</span>
             </button>
           </div>
         </header>
@@ -1089,7 +1316,7 @@ export default function App() {
         {/* Mobile Quick Tab Strip */}
         <nav
           aria-label="Mobile sections"
-          className="lg:hidden bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-1.5 overflow-x-auto shrink-0"
+          className="lg:hidden w-full min-w-0 bg-white border-b border-slate-200 px-2 py-2 flex flex-wrap items-center gap-1.5 shrink-0"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -1111,7 +1338,7 @@ export default function App() {
           })}
         </nav>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full mx-auto space-y-6">
+        <main className="flex-1 min-w-0 w-full max-w-[1280px] px-3 py-4 sm:p-8 mx-auto space-y-4 sm:space-y-6">
           {backupNotice && (
             <div
               className={`p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs border ${
