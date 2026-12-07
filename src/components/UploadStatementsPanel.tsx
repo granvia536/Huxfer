@@ -130,8 +130,8 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
               onChange={(e) => setParserMode(e.target.value as 'auto' | 'local')}
               className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             >
-              <option value="local">Instant Local Parser (Immediate)</option>
-              <option value="auto">AI Vision + Instant Local Fallback</option>
+              <option value="local">Local PDF parser (server required)</option>
+              <option value="auto">AI Vision + local fallback (server required)</option>
             </select>
           </div>
           <div className="flex items-center gap-2">
@@ -148,6 +148,10 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
           </div>
         </div>
       </div>
+
+      <p className="mb-4 text-xs text-slate-500">
+        PDF extraction currently runs on the optional processing server and therefore needs an internet connection. Your imported ledger and all editing, reports, forecasts and backups work offline.
+      </p>
 
       <div
         onDragOver={(e) => {
