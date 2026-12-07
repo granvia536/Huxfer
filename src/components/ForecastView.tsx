@@ -773,10 +773,10 @@ export const ForecastView: React.FC<ForecastViewProps> = ({
                 </div>
               </div>
 
-              <div className="w-full overflow-x-auto">
+              <div className="w-full min-w-0 overflow-hidden">
                 <svg
                   viewBox="0 0 760 220"
-                  className="w-full min-w-[600px] h-56 select-none"
+                  className="block w-full min-w-0 h-56 select-none"
                   role="img"
                   aria-label="12-month actual vs projected spending bar chart"
                 >
