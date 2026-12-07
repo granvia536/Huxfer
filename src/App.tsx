@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Check,
   Download,
   FileSpreadsheet,
   HardDrive,
-  LayoutDashboard,
   ListTree,
   Menu,
+  PieChart,
   PiggyBank,
   RotateCcw,
+  Save,
   Upload,
   X,
 } from 'lucide-react';
@@ -36,12 +38,16 @@ import {
   getCurrentYearMonth,
   hasUserLedgerData,
   loadLocalLedgerState,
+  markExplicitLedgerReset,
   normalizeLedgerState,
   parseBackupFileText,
+  persistStateToAllLocalStores,
   saveBackupPreferences,
   saveLocalLedgerState,
+  syncStateToServerStore,
 } from './services/localLedger';
 import { BackupModal, LocalBackupPanel } from './components/LocalBackupPanel';
+import { MonthlySpendingPieSection } from './components/MonthlySpendingPieSection';
 import { SplitTransactionModal } from './components/SplitTransactionModal';
 import { UploadStatementsPanel } from './components/UploadStatementsPanel';
 import { AccountsCoverageSection } from './components/AccountsCoverageSection';
@@ -79,8 +85,12 @@ export default function App() {
   );
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
   const [backupNotice, setBackupNotice] = useState<BackupNotice | null>(null);
+  const [isSavingLocally, setIsSavingLocally] = useState<boolean>(false);
+  const [justSavedLocally, setJustSavedLocally] = useState<boolean>(false);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string | null>(null);
   const [splitTargetTx, setSplitTargetTx] = useState<Transaction | null>(null);
   const autoBackupCheckedRef = useRef<boolean>(false);
+  const uploadSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
@@ -160,8 +170,14 @@ export default function App() {
   );
 
   const commitLedgerState = useCallback(async (nextState: LedgerState) => {
-    setLedgerState(nextState);
-    await saveLocalLedgerState(nextState);
+    const stamped: LedgerState = {
+      ...nextState,
+      updatedAt: new Date().toISOString(),
+    };
+    setLedgerState(stamped);
+    await saveLocalLedgerState(stamped);
+    setLastLocalSavedAt(stamped.updatedAt ?? null);
+    void syncStateToServerStore(stamped);
   }, []);
 
   const fetchLedger = useCallback(async () => {
@@ -180,6 +196,7 @@ export default function App() {
       }
       const loaded = await loadLocalLedgerState(serverSeed);
       setLedgerState(loaded);
+      setLastLocalSavedAt(loaded.updatedAt ?? null);
     } catch (err) {
       setLoadError(formatClientError(err, 'Unable to load local ledger.'));
     } finally {
@@ -255,6 +272,31 @@ export default function App() {
     }
   };
 
+  const handleSaveAllLocally = useCallback(async () => {
+    if (!ledgerState || isSavingLocally) return;
+    setIsSavingLocally(true);
+    try {
+      const result = await persistStateToAllLocalStores(ledgerState);
+      setLedgerState((prev) =>
+        prev ? { ...prev, updatedAt: result.savedAt } : prev
+      );
+      setLastLocalSavedAt(result.savedAt);
+      setJustSavedLocally(true);
+      setTimeout(() => setJustSavedLocally(false), 2600);
+      setBackupNotice({
+        message: `All ${ledgerState.statements.length} statements, ${ledgerState.transactions.length} entries, and ${ledgerState.categories.length} categories saved locally on this device.`,
+        canRedownload: hasUserLedgerData(ledgerState),
+      });
+    } catch (err) {
+      setBackupNotice({
+        message: formatClientError(err, 'Could not save data locally.'),
+        isError: true,
+      });
+    } finally {
+      setIsSavingLocally(false);
+    }
+  }, [ledgerState, isSavingLocally]);
+
   const handleSaveBackupNow = () => {
     if (!ledgerState) return;
     const { filename, prefs } = downloadBackupFile(ledgerState);
@@ -274,12 +316,6 @@ export default function App() {
       setBackupNotice({
         message: `Restored backup (${restoredState.statements.length} statements, ${restoredState.transactions.length} transactions, ${restoredState.categories.length} categories).`,
       });
-      // Best-effort sync of restored state to backend memory store
-      void fetch('/api/ledger/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: restoredState }),
-      }).catch(() => null);
     } catch (err) {
       setBackupNotice({
         message: formatClientError(err, 'Could not restore backup file.'),
@@ -983,14 +1019,32 @@ export default function App() {
 
   const handleResetLedger = async () => {
     if (!ledgerState) return;
-    await commitLedgerState({
+    const now = new Date().toISOString();
+    markExplicitLedgerReset(now);
+    const clearedState: LedgerState = {
       ...ledgerState,
+      updatedAt: now,
       statements: [],
       transactions: [],
       aiInsights: [],
       lastAiAuditAt: null,
-    });
+    };
+    setLedgerState(clearedState);
+    await saveLocalLedgerState(clearedState);
+    setLastLocalSavedAt(now);
+    void fetch('/api/ledger/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clearRules: false }),
+    }).catch(() => null);
   };
+
+  const scrollToUploadPanel = useCallback(() => {
+    setActiveTab('overview');
+    setTimeout(() => {
+      uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, []);
 
   const state = data?.state;
   const forecast = data?.forecast;
@@ -1011,8 +1065,8 @@ export default function App() {
   }> = [
     {
       id: 'overview',
-      label: 'Overview & Upload',
-      icon: <LayoutDashboard className="w-4 h-4" />,
+      label: 'Spending Overview',
+      icon: <PieChart className="w-4 h-4" />,
     },
     {
       id: 'expenses',
@@ -1037,7 +1091,7 @@ export default function App() {
   ];
 
   const activeTitle =
-    navItems.find((n) => n.id === activeTab)?.label ?? 'Overview & Upload';
+    navItems.find((n) => n.id === activeTab)?.label ?? 'Spending Overview';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -1076,6 +1130,9 @@ export default function App() {
               compact
               prefs={backupPrefs}
               hasData={hasData}
+              lastLocalSavedAt={lastLocalSavedAt}
+              isSavingLocally={isSavingLocally}
+              onSaveAllLocally={handleSaveAllLocally}
               onToggleAutoMonthly={handleToggleAutoMonthly}
               onSaveBackupNow={handleSaveBackupNow}
               onRestoreBackupFile={handleRestoreBackupFile}
@@ -1190,6 +1247,9 @@ export default function App() {
                   compact
                   prefs={backupPrefs}
                   hasData={hasData}
+                  lastLocalSavedAt={lastLocalSavedAt}
+                  isSavingLocally={isSavingLocally}
+                  onSaveAllLocally={handleSaveAllLocally}
                   onToggleAutoMonthly={handleToggleAutoMonthly}
                   onSaveBackupNow={handleSaveBackupNow}
                   onRestoreBackupFile={async (file) => {
@@ -1224,22 +1284,45 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!state || isSavingLocally}
+              onClick={() => void handleSaveAllLocally()}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 border ${
+                justSavedLocally
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+              } disabled:opacity-50`}
+            >
+              {justSavedLocally ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+              ) : (
+                <Save className="w-3.5 h-3.5 text-teal-700" />
+              )}
+              <span>
+                {isSavingLocally
+                  ? 'Saving...'
+                  : justSavedLocally
+                    ? 'Saved Locally'
+                    : 'Save Locally'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setBackupModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <HardDrive className="w-3.5 h-3.5 text-teal-700" />
-              <span>Backup</span>
+              <span className="hidden sm:inline">Backup</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('overview')}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={scrollToUploadPanel}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              Upload PDFs
+              <span>Upload PDFs</span>
             </button>
           </div>
         </header>
@@ -1333,17 +1416,20 @@ export default function App() {
               <>
                 {activeTab === 'overview' && (
                   <div className="space-y-6">
-                    <UploadStatementsPanel
+                    <MonthlySpendingPieSection
+                      transactions={state.transactions}
                       accounts={state.accounts}
-                      isUploading={isUploading}
-                      uploadProgress={uploadProgress}
-                      uploadError={uploadError}
-                      uploadSuccess={uploadSuccess}
-                      onDismissMessages={() => {
-                        setUploadError(null);
-                        setUploadSuccess(null);
+                      categories={state.categories}
+                      currency={state.currency}
+                      selectedAccountId={selectedAccountId}
+                      onSelectAccountId={(id) => setSelectedAccountId(id)}
+                      onOpenMonthlyExpenses={(ym) => {
+                        setRequestedExpenseMonth(ym);
+                        const mNum = Number(ym.slice(5, 7));
+                        if (mNum >= 1 && mNum <= 12) setTargetMonth(mNum);
+                        setActiveTab('expenses');
                       }}
-                      onUploadFiles={handleUploadFiles}
+                      onScrollToUpload={scrollToUploadPanel}
                     />
 
                     {/* 4-Column KPI Summary Strip */}
@@ -1425,6 +1511,21 @@ export default function App() {
                         </div>
                       </div>
                     </section>
+
+                    <div ref={uploadSectionRef}>
+                      <UploadStatementsPanel
+                        accounts={state.accounts}
+                        isUploading={isUploading}
+                        uploadProgress={uploadProgress}
+                        uploadError={uploadError}
+                        uploadSuccess={uploadSuccess}
+                        onDismissMessages={() => {
+                          setUploadError(null);
+                          setUploadSuccess(null);
+                        }}
+                        onUploadFiles={handleUploadFiles}
+                      />
+                    </div>
 
                     <AccountsCoverageSection
                       accounts={state.accounts}
@@ -1539,6 +1640,8 @@ export default function App() {
           open={backupModalOpen}
           prefs={backupPrefs}
           hasData={hasData}
+          lastLocalSavedAt={lastLocalSavedAt}
+          isSavingLocally={isSavingLocally}
           stats={{
             accounts: state.accounts.length,
             statements: state.statements.length,
@@ -1547,6 +1650,7 @@ export default function App() {
             rules: state.merchantRules.length,
           }}
           onClose={() => setBackupModalOpen(false)}
+          onSaveAllLocally={handleSaveAllLocally}
           onToggleAutoMonthly={handleToggleAutoMonthly}
           onSaveBackupNow={handleSaveBackupNow}
           onRestoreBackupFile={handleRestoreBackupFile}

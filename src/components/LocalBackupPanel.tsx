@@ -1,17 +1,20 @@
 import React, { useRef, useState } from 'react';
-import { Check, Download, HardDrive, Upload, X } from 'lucide-react';
+import { Check, Download, HardDrive, Save, Upload, X } from 'lucide-react';
 import type { BackupPreferences } from '../services/localLedger';
 
 interface LocalBackupPanelProps {
   prefs: BackupPreferences;
   hasData: boolean;
+  lastLocalSavedAt?: string | null;
+  isSavingLocally?: boolean;
+  onSaveAllLocally: () => Promise<void>;
   onToggleAutoMonthly: (enabled: boolean) => void;
   onSaveBackupNow: () => void;
   onRestoreBackupFile: (file: File) => Promise<void>;
   compact?: boolean;
 }
 
-function formatBackupDate(iso: string | null): string {
+function formatBackupDate(iso: string | null | undefined): string {
   if (!iso) return 'Never';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'Never';
@@ -22,9 +25,22 @@ function formatBackupDate(iso: string | null): string {
   });
 }
 
+function formatSavedTime(iso: string | null | undefined): string {
+  if (!iso) return 'Not saved yet';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Not saved yet';
+  return d.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const LocalBackupPanel: React.FC<LocalBackupPanelProps> = ({
   prefs,
   hasData,
+  lastLocalSavedAt,
+  isSavingLocally = false,
+  onSaveAllLocally,
   onToggleAutoMonthly,
   onSaveBackupNow,
   onRestoreBackupFile,
@@ -59,14 +75,24 @@ export const LocalBackupPanel: React.FC<LocalBackupPanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
             <HardDrive className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-            Saved Locally
+            Local Storage
           </span>
-          <span className="text-[11px] text-slate-500">
-            Last: {formatBackupDate(prefs.lastBackupAt)}
+          <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+            {lastLocalSavedAt ? `Saved ${formatSavedTime(lastLocalSavedAt)}` : 'Auto-saved'}
           </span>
         </div>
 
-        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+        <button
+          type="button"
+          disabled={isSavingLocally}
+          onClick={() => void onSaveAllLocally()}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors disabled:opacity-50"
+        >
+          <Save className="w-3 h-3 shrink-0" />
+          <span>{isSavingLocally ? 'Saving Locally...' : 'Save All Locally'}</span>
+        </button>
+
+        <label className="flex items-center justify-between gap-2 cursor-pointer select-none pt-0.5">
           <span className="text-[11px] text-slate-700 leading-tight">
             Auto-backup monthly
           </span>
@@ -89,7 +115,7 @@ export const LocalBackupPanel: React.FC<LocalBackupPanelProps> = ({
 
         {!compact && (
           <p className="text-[11px] text-slate-500 leading-snug">
-            Downloads a `.json` backup file once a month when you have data so you can copy it to a new phone.
+            Last file backup: {formatBackupDate(prefs.lastBackupAt)}. Downloads a `.json` file once a month so you can copy it to a new phone.
           </p>
         )}
 
@@ -101,7 +127,7 @@ export const LocalBackupPanel: React.FC<LocalBackupPanelProps> = ({
             className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors disabled:opacity-40"
           >
             <Download className="w-3 h-3 shrink-0" />
-            <span>Save Backup</span>
+            <span>Export JSON</span>
           </button>
           <button
             type="button"
@@ -122,6 +148,8 @@ interface BackupModalProps {
   open: boolean;
   prefs: BackupPreferences;
   hasData: boolean;
+  lastLocalSavedAt?: string | null;
+  isSavingLocally?: boolean;
   stats: {
     accounts: number;
     statements: number;
@@ -130,6 +158,7 @@ interface BackupModalProps {
     rules: number;
   };
   onClose: () => void;
+  onSaveAllLocally: () => Promise<void>;
   onToggleAutoMonthly: (enabled: boolean) => void;
   onSaveBackupNow: () => void;
   onRestoreBackupFile: (file: File) => Promise<void>;
@@ -139,8 +168,11 @@ export const BackupModal: React.FC<BackupModalProps> = ({
   open,
   prefs,
   hasData,
+  lastLocalSavedAt,
+  isSavingLocally = false,
   stats,
   onClose,
+  onSaveAllLocally,
   onToggleAutoMonthly,
   onSaveBackupNow,
   onRestoreBackupFile,
@@ -156,7 +188,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
               Device Storage &amp; Backups
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              All your financial data stays privately on this device. No sign-in required.
+              All your financial data is kept privately on this device. No sign-in or cloud sync.
             </p>
           </div>
           <button
@@ -187,6 +219,9 @@ export const BackupModal: React.FC<BackupModalProps> = ({
         <LocalBackupPanel
           prefs={prefs}
           hasData={hasData}
+          lastLocalSavedAt={lastLocalSavedAt}
+          isSavingLocally={isSavingLocally}
+          onSaveAllLocally={onSaveAllLocally}
           onToggleAutoMonthly={onToggleAutoMonthly}
           onSaveBackupNow={onSaveBackupNow}
           onRestoreBackupFile={async (file) => {

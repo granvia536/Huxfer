@@ -1,6 +1,7 @@
 {
   "currency": "EUR",
   "categoriesSeedVersion": 6,
+  "updatedAt": "2026-12-07T04:23:48.373Z",
   "accounts": [
     {
       "id": "acc_checking",

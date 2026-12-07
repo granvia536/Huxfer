@@ -146,6 +146,7 @@ export interface ForecastReport {
 export interface LedgerState {
   currency: string;
   categoriesSeedVersion?: number;
+  updatedAt?: string;
   accounts: BankAccount[];
   categories: CategoryDefinition[];
   statements: BankStatement[];

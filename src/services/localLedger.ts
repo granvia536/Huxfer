@@ -19,7 +19,17 @@ const DB_VERSION = 1;
 const STORE_NAME = 'ledger';
 const LEDGER_KEY = 'primary';
 const LS_FALLBACK_KEY = 'huxfer_ledger_state_v1';
+const LS_SNAPSHOT_KEY = 'huxfer_ledger_snapshot_v1';
 const LS_BACKUP_PREFS_KEY = 'huxfer_backup_prefs_v1';
+const LS_LAST_RESET_KEY = 'huxfer_last_reset_at_v1';
+
+export interface SaveAllLocallyResult {
+  savedAt: string;
+  savedIdb: boolean;
+  savedLocalStorage: boolean;
+  savedServer: boolean;
+  persistedQuota: boolean;
+}
 
 export interface BackupPreferences {
   autoMonthlyEnabled: boolean;
@@ -201,6 +211,10 @@ export function normalizeLedgerState(raw: Partial<LedgerState> | null | undefine
   const state: LedgerState = {
     currency: typeof raw?.currency === 'string' && raw.currency ? raw.currency : 'EUR',
     categoriesSeedVersion: LATEST_CATEGORIES_SEED_VERSION,
+    updatedAt:
+      typeof raw?.updatedAt === 'string' && raw.updatedAt
+        ? raw.updatedAt
+        : undefined,
     accounts,
     categories,
     statements,
@@ -284,49 +298,206 @@ async function writeToIdb(state: LedgerState): Promise<boolean> {
   });
 }
 
-export async function saveLocalLedgerState(state: LedgerState): Promise<void> {
-  const wroteIdb = await writeToIdb(state);
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
   try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
-  } catch {
-    if (!wroteIdb) {
-      throw new Error('Device storage is full or unavailable.');
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      const already = await navigator.storage.persisted?.();
+      if (already) return true;
+      return await navigator.storage.persist();
     }
+  } catch {
+    // Ignore unsupported environments
   }
+  return false;
+}
+
+function readFromLocalStorageKey(key: string): LedgerState | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LedgerState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return normalizeLedgerState(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeToLocalStorageKeys(state: LedgerState): boolean {
+  const serialized = JSON.stringify(state);
+  let wrotePrimary = false;
+  try {
+    localStorage.setItem(LS_FALLBACK_KEY, serialized);
+    wrotePrimary = true;
+  } catch {
+    wrotePrimary = false;
+  }
+  try {
+    localStorage.setItem(LS_SNAPSHOT_KEY, serialized);
+    wrotePrimary = true;
+  } catch {
+    // Ignore secondary snapshot quota errors
+  }
+  return wrotePrimary;
+}
+
+export function markExplicitLedgerReset(timestamp = new Date().toISOString()): void {
+  try {
+    localStorage.setItem(LS_LAST_RESET_KEY, timestamp);
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function clearExplicitLedgerResetMarker(): void {
+  try {
+    localStorage.removeItem(LS_LAST_RESET_KEY);
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function getLastResetTimestampMs(): number {
+  try {
+    const raw = localStorage.getItem(LS_LAST_RESET_KEY);
+    if (!raw) return 0;
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function parseTimestampMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export async function saveLocalLedgerState(
+  state: LedgerState,
+  options?: { stampNow?: boolean }
+): Promise<{ savedIdb: boolean; savedLocalStorage: boolean; state: LedgerState }> {
+  const nextState: LedgerState = options?.stampNow
+    ? { ...state, updatedAt: new Date().toISOString() }
+    : state.updatedAt
+      ? state
+      : { ...state, updatedAt: new Date().toISOString() };
+
+  if (hasUserLedgerData(nextState)) {
+    clearExplicitLedgerResetMarker();
+  }
+
+  const [wroteIdb] = await Promise.all([
+    writeToIdb(nextState),
+    requestPersistentBrowserStorage(),
+  ]);
+  const wroteLs = writeToLocalStorageKeys(nextState);
+
+  if (!wroteIdb && !wroteLs) {
+    throw new Error('Device storage is full or unavailable.');
+  }
+  return { savedIdb: wroteIdb, savedLocalStorage: wroteLs, state: nextState };
+}
+
+export async function syncStateToServerStore(state: LedgerState): Promise<boolean> {
+  try {
+    const res = await fetch('/api/ledger/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state }),
+      keepalive: true,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function persistStateToAllLocalStores(
+  state: LedgerState
+): Promise<SaveAllLocallyResult> {
+  const stamped: LedgerState = {
+    ...state,
+    updatedAt: new Date().toISOString(),
+  };
+  const persistedQuota = await requestPersistentBrowserStorage();
+  const { savedIdb, savedLocalStorage } = await saveLocalLedgerState(stamped);
+  const savedServer = await syncStateToServerStore(stamped);
+  return {
+    savedAt: stamped.updatedAt!,
+    savedIdb,
+    savedLocalStorage,
+    savedServer,
+    persistedQuota,
+  };
 }
 
 export async function loadLocalLedgerState(
   serverSeed?: LedgerState | null
 ): Promise<LedgerState> {
-  const idbState = await readFromIdb();
-  if (idbState) {
-    // If device had only empty defaults while server already has statements/rules, merge server once
-    const idbHasData = hasUserLedgerData(idbState);
-    const serverHasData = Boolean(serverSeed && hasUserLedgerData(serverSeed));
-    if (!idbHasData && serverHasData && serverSeed) {
-      const merged = normalizeLedgerState(serverSeed);
-      await saveLocalLedgerState(merged);
-      return merged;
+  void requestPersistentBrowserStorage();
+
+  const [idbState, lsPrimary, lsSnapshot] = await Promise.all([
+    readFromIdb(),
+    Promise.resolve(readFromLocalStorageKey(LS_FALLBACK_KEY)),
+    Promise.resolve(readFromLocalStorageKey(LS_SNAPSHOT_KEY)),
+  ]);
+
+  const normalizedServer = serverSeed ? normalizeLedgerState(serverSeed) : null;
+  const resetAtMs = getLastResetTimestampMs();
+
+  const rawCandidates = [idbState, lsPrimary, lsSnapshot, normalizedServer].filter(
+    (candidate): candidate is LedgerState => Boolean(candidate)
+  );
+
+  // Exclude stale populated snapshots that predate an explicit user reset
+  const validCandidates = rawCandidates.filter((candidate) => {
+    if (!resetAtMs) return true;
+    const candidateMs = parseTimestampMs(candidate.updatedAt);
+    if (hasUserLedgerData(candidate) && candidateMs > 0 && candidateMs < resetAtMs) {
+      return false;
     }
-    return idbState;
+    return true;
+  });
+
+  const populated = validCandidates.filter((c) => hasUserLedgerData(c));
+
+  let chosen: LedgerState;
+  if (populated.length > 0) {
+    populated.sort((a, b) => {
+      const timeDiff = parseTimestampMs(b.updatedAt) - parseTimestampMs(a.updatedAt);
+      if (timeDiff !== 0) return timeDiff;
+      const txDiff = b.transactions.length - a.transactions.length;
+      if (txDiff !== 0) return txDiff;
+      const stmtDiff = b.statements.length - a.statements.length;
+      if (stmtDiff !== 0) return stmtDiff;
+      return b.merchantRules.length - a.merchantRules.length;
+    });
+    chosen = populated[0];
+  } else if (validCandidates.length > 0) {
+    validCandidates.sort(
+      (a, b) => parseTimestampMs(b.updatedAt) - parseTimestampMs(a.updatedAt)
+    );
+    chosen = validCandidates[0];
+  } else {
+    chosen = createEmptyLedgerState('EUR');
   }
 
-  try {
-    const rawLs = localStorage.getItem(LS_FALLBACK_KEY);
-    if (rawLs) {
-      const parsed = normalizeLedgerState(JSON.parse(rawLs) as Partial<LedgerState>);
-      await saveLocalLedgerState(parsed);
-      return parsed;
-    }
-  } catch {
-    // Ignore corrupt localStorage fallback
+  // Repair/mirror chosen state across all local stores so next load never loses anything
+  await saveLocalLedgerState(chosen);
+
+  // If browser has populated data that server disk copy is missing or older than, mirror to server
+  if (
+    hasUserLedgerData(chosen) &&
+    (!normalizedServer ||
+      !hasUserLedgerData(normalizedServer) ||
+      parseTimestampMs(chosen.updatedAt) > parseTimestampMs(normalizedServer.updatedAt))
+  ) {
+    void syncStateToServerStore(chosen);
   }
 
-  const initial = serverSeed
-    ? normalizeLedgerState(serverSeed)
-    : createEmptyLedgerState('EUR');
-  await saveLocalLedgerState(initial);
-  return initial;
+  return chosen;
 }
 
 export function hasUserLedgerData(state: LedgerState): boolean {

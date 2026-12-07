@@ -367,6 +367,10 @@ export function readLedgerState(): LedgerState {
           ? parsed.currency
           : 'USD',
       categoriesSeedVersion: 6,
+      updatedAt:
+        typeof parsed.updatedAt === 'string' && parsed.updatedAt
+          ? parsed.updatedAt
+          : undefined,
       accounts,
       categories,
       statements,
@@ -405,7 +409,14 @@ export function readLedgerState(): LedgerState {
 
 export function writeLedgerState(state: LedgerState): void {
   ensureDataDir();
+  const payload: LedgerState = {
+    ...state,
+    updatedAt:
+      typeof state.updatedAt === 'string' && state.updatedAt
+        ? state.updatedAt
+        : new Date().toISOString(),
+  };
   const tmpFile = path.resolve(DATA_DIR, `ledger.${process.pid}.tmp.json`);
-  fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf-8');
   fs.renameSync(tmpFile, LEDGER_FILE);
 }

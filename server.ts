@@ -1296,6 +1296,7 @@ async function startServer() {
     state.transactions = [];
     state.aiInsights = [];
     state.lastAiAuditAt = null;
+    state.updatedAt = new Date().toISOString();
     if (req.body?.clearRules) {
       state.merchantRules = [];
     }
@@ -1323,6 +1324,10 @@ async function startServer() {
     const restored: LedgerState = {
       currency: typeof incomingState.currency === 'string' && incomingState.currency ? incomingState.currency : current.currency,
       categoriesSeedVersion: current.categoriesSeedVersion,
+      updatedAt:
+        typeof incomingState.updatedAt === 'string' && incomingState.updatedAt
+          ? incomingState.updatedAt
+          : new Date().toISOString(),
       accounts: incomingState.accounts,
       categories: incomingState.categories,
       statements: Array.isArray(incomingState.statements) ? incomingState.statements : [],
