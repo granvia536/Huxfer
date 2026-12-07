@@ -70,7 +70,7 @@ function toIsoDate(year: number, month: number, day: number): string | null {
 }
 
 export async function extractStructuredPdfRows(
-  pdfBuffer: Buffer
+  pdfBuffer: Uint8Array
 ): Promise<{ rows: TextRow[]; fullText: string } | null> {
   try {
     const doc = await getDocumentProxy(new Uint8Array(pdfBuffer));
