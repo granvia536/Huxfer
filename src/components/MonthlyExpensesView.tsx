@@ -534,18 +534,18 @@ export const MonthlyExpensesView: React.FC<MonthlyExpensesViewProps> = ({
               type="button"
               disabled={isRecategorizing}
               onClick={onRecategorize}
-              title="Re-run machine learning classification on existing transactions using your latest categories"
+              title="Apply your saved company rules to matching transactions on this device"
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
               {isRecategorizing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Re-classifying...
+                  Applying saved rules...
                 </>
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  Re-classify with ML
+                  Apply Saved Rules
                 </>
               )}
             </button>
