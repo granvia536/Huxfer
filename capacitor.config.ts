@@ -1,18 +1,11 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
-const appUrl = process.env.HUXFER_APP_URL?.trim();
-
 const config: CapacitorConfig = {
   appId: 'com.granvia536.huxfer',
   appName: 'Huxfer',
+  // Bundle the built web app inside the APK. Do not set server.url:
+  // server.url makes the installed app depend on a hosted website.
   webDir: 'dist',
-  server: appUrl
-    ? {
-        url: appUrl,
-        cleartext: false,
-        androidScheme: 'https',
-      }
-    : undefined,
 };
 
 export default config;
