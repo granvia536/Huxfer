@@ -26,6 +26,7 @@ import type {
   Transaction,
 } from './types/ledger';
 import {
+  applyLearnedRulesToTransactions,
   buildDeterministicInsights,
   buildForecastReport,
   normalizeMerchantKey,
@@ -534,24 +535,21 @@ export default function App() {
 
   const handleRecategorize = async () => {
     if (!ledgerState) return;
-    setRecategorizeError(
-      'Automatic AI re-categorization needs the optional online Huxfer processing server. You can still change categories and apply your saved company rules offline.'
-    );
-    return;
-
     setIsRecategorizing(true);
     setRecategorizeError(null);
     try {
-      const res = await fetch(`/api/transactions/recategorize${querySuffix()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: ledgerState }),
-      });
-      const json = await safeReadJson<LedgerResponse>(res);
-      await commitLedgerState(normalizeLedgerState(json.state));
+      const nextState: LedgerState = {
+        ...ledgerState,
+        transactions: applyLearnedRulesToTransactions(
+          ledgerState.transactions,
+          ledgerState.merchantRules
+        ),
+      };
+      recomputeStatementTotals(nextState);
+      await commitLedgerState(nextState);
     } catch (err) {
       setRecategorizeError(
-        formatClientError(err, 'Unable to re-classify transactions.')
+        formatClientError(err, 'Unable to reapply saved company rules.')
       );
     } finally {
       setIsRecategorizing(false);
