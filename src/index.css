@@ -21,3 +21,60 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+/* Keep the installed Android app inside the device viewport. */
+html,
+body,
+#root {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+html,
+body {
+  overflow-x: hidden;
+}
+
+#root {
+  overflow-x: clip;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+main,
+main > *,
+main section,
+main section > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+img,
+svg,
+canvas,
+video {
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  main section {
+    overflow-wrap: anywhere;
+  }
+
+  main section > .p-6 {
+    padding: 0.875rem;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    max-width: 100%;
+  }
+}
