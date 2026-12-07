@@ -27,7 +27,6 @@ export interface SaveAllLocallyResult {
   savedAt: string;
   savedIdb: boolean;
   savedLocalStorage: boolean;
-  savedServer: boolean;
   persistedQuota: boolean;
 }
 
@@ -400,20 +399,6 @@ export async function saveLocalLedgerState(
   return { savedIdb: wroteIdb, savedLocalStorage: wroteLs, state: nextState };
 }
 
-export async function syncStateToServerStore(state: LedgerState): Promise<boolean> {
-  try {
-    const res = await fetch('/api/ledger/restore', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state }),
-      keepalive: true,
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function persistStateToAllLocalStores(
   state: LedgerState
 ): Promise<SaveAllLocallyResult> {
@@ -423,12 +408,10 @@ export async function persistStateToAllLocalStores(
   };
   const persistedQuota = await requestPersistentBrowserStorage();
   const { savedIdb, savedLocalStorage } = await saveLocalLedgerState(stamped);
-  const savedServer = await syncStateToServerStore(stamped);
   return {
     savedAt: stamped.updatedAt!,
     savedIdb,
     savedLocalStorage,
-    savedServer,
     persistedQuota,
   };
 }
@@ -486,16 +469,6 @@ export async function loadLocalLedgerState(
 
   // Repair/mirror chosen state across all local stores so next load never loses anything
   await saveLocalLedgerState(chosen);
-
-  // If browser has populated data that server disk copy is missing or older than, mirror to server
-  if (
-    hasUserLedgerData(chosen) &&
-    (!normalizedServer ||
-      !hasUserLedgerData(normalizedServer) ||
-      parseTimestampMs(chosen.updatedAt) > parseTimestampMs(normalizedServer.updatedAt))
-  ) {
-    void syncStateToServerStore(chosen);
-  }
 
   return chosen;
 }
