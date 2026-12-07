@@ -1275,7 +1275,7 @@ export default function App() {
               type="button"
               disabled={!state || isSavingLocally}
               onClick={() => void handleSaveAllLocally()}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 border ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 border ${
                 justSavedLocally
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                   : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
@@ -1286,7 +1286,7 @@ export default function App() {
               ) : (
                 <Save className="w-3.5 h-3.5 text-teal-700" />
               )}
-              <span>
+              <span className="hidden sm:inline">
                 {isSavingLocally
                   ? 'Saving...'
                   : justSavedLocally
