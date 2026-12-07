@@ -36,7 +36,7 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [queue, setQueue] = useState<QueuedPdf[]>([]);
   const [overrideMonth, setOverrideMonth] = useState('');
-  const [parserMode, setParserMode] = useState<'auto' | 'local'>('local');
+  const parserMode: 'local' = 'local';
 
   const addFiles = async (fileList: FileList | null) => {
     if (!fileList) return;
@@ -105,7 +105,7 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
   };
 
   return (
-    <section className="bg-white border border-slate-200 rounded-xl p-6">
+    <section className="w-full min-w-0 max-w-full bg-white border border-slate-200 rounded-xl p-3 sm:p-6">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-5">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
@@ -116,24 +116,6 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="parser-mode-select"
-              className="text-xs font-medium text-slate-600 whitespace-nowrap"
-            >
-              Parser
-            </label>
-            <select
-              id="parser-mode-select"
-              value={parserMode}
-              disabled={isUploading}
-              onChange={(e) => setParserMode(e.target.value as 'auto' | 'local')}
-              className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
-            >
-              <option value="local">Local PDF parser (server required)</option>
-              <option value="auto">AI Vision + local fallback (server required)</option>
-            </select>
-          </div>
           <div className="flex items-center gap-2">
             <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
               Month override
@@ -150,7 +132,7 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
       </div>
 
       <p className="mb-4 text-xs text-slate-500">
-        PDF extraction currently runs on the optional processing server and therefore needs an internet connection. Your imported ledger and all editing, reports, forecasts and backups work offline.
+        PDF text is extracted on this device. Scanned PDFs that contain only page images need OCR and cannot be read by this text parser.
       </p>
 
       <div
