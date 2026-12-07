@@ -44,7 +44,6 @@ import {
   persistStateToAllLocalStores,
   saveBackupPreferences,
   saveLocalLedgerState,
-  syncStateToServerStore,
 } from './services/localLedger';
 import { BackupModal, LocalBackupPanel } from './components/LocalBackupPanel';
 import { MonthlySpendingPieSection } from './components/MonthlySpendingPieSection';
@@ -177,24 +176,13 @@ export default function App() {
     setLedgerState(stamped);
     await saveLocalLedgerState(stamped);
     setLastLocalSavedAt(stamped.updatedAt ?? null);
-    void syncStateToServerStore(stamped);
   }, []);
 
   const fetchLedger = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      let serverSeed: LedgerState | null = null;
-      try {
-        const res = await fetch('/api/ledger');
-        if (res.ok) {
-          const json = (await res.json()) as LedgerResponse;
-          serverSeed = json.state;
-        }
-      } catch {
-        serverSeed = null;
-      }
-      const loaded = await loadLocalLedgerState(serverSeed);
+      const loaded = await loadLocalLedgerState();
       setLedgerState(loaded);
       setLastLocalSavedAt(loaded.updatedAt ?? null);
     } catch (err) {
@@ -329,6 +317,11 @@ export default function App() {
     overrideMonth?: string,
     parserMode: 'auto' | 'local' = 'auto'
   ): Promise<boolean> => {
+    setUploadError(
+      'PDF analysis is handled by the optional Huxfer processing server and is not available offline yet. Your saved accounts, transactions, categories, rules, forecasts and backups remain available offline.'
+    );
+    return false;
+
     setIsUploading(true);
     setUploadProgress(
       parserMode === 'local'
@@ -510,6 +503,11 @@ export default function App() {
 
   const handleRunAiAudit = async () => {
     if (!ledgerState) return;
+    setAuditError(
+      'The deep savings audit uses the optional online Huxfer AI service. Your local spending insights remain available offline.'
+    );
+    return;
+
     setIsAuditing(true);
     setAuditError(null);
     try {
@@ -536,6 +534,11 @@ export default function App() {
 
   const handleRecategorize = async () => {
     if (!ledgerState) return;
+    setRecategorizeError(
+      'Automatic AI re-categorization needs the optional online Huxfer processing server. You can still change categories and apply your saved company rules offline.'
+    );
+    return;
+
     setIsRecategorizing(true);
     setRecategorizeError(null);
     try {
@@ -1032,11 +1035,6 @@ export default function App() {
     setLedgerState(clearedState);
     await saveLocalLedgerState(clearedState);
     setLastLocalSavedAt(now);
-    void fetch('/api/ledger/reset', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clearRules: false }),
-    }).catch(() => null);
   };
 
   const scrollToUploadPanel = useCallback(() => {
