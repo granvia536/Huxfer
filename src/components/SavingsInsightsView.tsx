@@ -126,7 +126,7 @@ export const SavingsInsightsView: React.FC<SavingsInsightsViewProps> = ({
               ) : (
                 <>
                   <RefreshCw className="w-4 h-4" />
-                  Run Deep Savings Audit
+                  Run Deep Savings Audit (online only)
                 </>
               )}
             </button>
