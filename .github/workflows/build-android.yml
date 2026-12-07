@@ -2,11 +2,6 @@ name: Build Huxfer Android APK
 
 on:
   workflow_dispatch:
-    inputs:
-      app_url:
-        description: 'Public HTTPS URL of deployed Huxfer server (optional override for HUXFER_APP_URL secret)'
-        required: false
-        default: ''
   push:
     branches: [main]
     paths:
@@ -14,6 +9,7 @@ on:
       - 'public/**'
       - 'package.json'
       - 'capacitor.config.ts'
+      - 'index.html'
       - 'scripts/**'
       - '.github/workflows/build-android.yml'
 
@@ -53,26 +49,13 @@ jobs:
             echo "::warning::sdkmanager not found under $SDK_ROOT; relying on preinstalled SDK."
           fi
 
-      - name: Resolve Huxfer server URL
-        env:
-          INPUT_APP_URL: ${{ inputs.app_url }}
-          SECRET_APP_URL: ${{ secrets.HUXFER_APP_URL }}
-        run: |
-          APP_URL="${INPUT_APP_URL:-$SECRET_APP_URL}"
-          if [ -z "$APP_URL" ]; then
-            APP_URL="https://ais-pre-4uft62dy3fq36kitabgi2i-217501942641.europe-west2.run.app"
-            echo "::notice::HUXFER_APP_URL secret is not set; using default shared URL ($APP_URL)."
-          fi
-          case "$APP_URL" in
-            https://*) ;;
-            *) echo "::error::HUXFER_APP_URL must start with https://"; exit 1 ;;
-          esac
-          echo "HUXFER_APP_URL=$APP_URL" >> "$GITHUB_ENV"
-
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build web app
+      - name: Check TypeScript
+        run: npm run lint
+
+      - name: Build bundled web app
         run: npm run build
 
       - name: Generate Android project
@@ -81,7 +64,7 @@ jobs:
       - name: Configure Huxfer Android app
         run: node scripts/prepare-android.mjs
 
-      - name: Sync Capacitor plugins
+      - name: Sync bundled assets into Android project
         run: npx cap sync android
 
       - name: Build debug APK
