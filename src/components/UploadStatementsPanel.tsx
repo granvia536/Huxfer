@@ -112,7 +112,7 @@ export const UploadStatementsPanel: React.FC<UploadStatementsPanelProps> = ({
             Upload Monthly Bank Statement PDFs
           </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Drop statements from your {accounts.length} accounts. Each transaction is extracted and auto-categorized by machine learning while ignoring inter-account transfers in spending totals.
+            Choose statements from your {accounts.length} accounts. Transactions are extracted and categorized on this device using your saved company rules and local category matching.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
